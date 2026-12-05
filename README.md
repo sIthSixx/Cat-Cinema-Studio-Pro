@@ -9,7 +9,12 @@ Creado por **César Neftalí Ureña** — © 2026, todos los derechos reservados
 > por quien la escribió: pueden aparecer detalles visuales. Si pasa, manda `cat_cinema_studio_pro.log` y se corrige.
 > Lo que aún no está figura en «Pendiente» al final.
 
-## Instalar y abrir (PyCharm, Windows)
+## Descargar (Windows, sin instalar nada)
+
+En la página **Releases** de este repositorio descarga `Cat_Cinema_Studio_Pro_<versión>_Windows.zip`, descomprímelo y abre
+**Cat Cinema Studio Pro.exe** (FFmpeg ya viene incluido). Cada etiqueta `vX.YY` compila y publica una nueva versión sola.
+
+## Instalar y abrir desde el código (PyCharm, Windows)
 
 1. Instala FFmpeg: abre una terminal y escribe `winget install ffmpeg`. Ciérrala y ábrela de nuevo.
 2. En PyCharm abre la carpeta del proyecto. En la terminal de PyCharm: `pip install -r requirements.txt`

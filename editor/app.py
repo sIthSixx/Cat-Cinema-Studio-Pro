@@ -13,9 +13,15 @@ _reporting = False
 
 def _prepare_ffmpeg_path(base: str) -> None:
     """Si FFmpeg no está en el PATH pero hay una copia junto al programa, la usa."""
+    exe = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
+    if getattr(sys, "frozen", False):                  # versión empaquetada: usa el FFmpeg que viene en la carpeta ffmpeg\
+        bundled = os.path.join(os.path.dirname(sys.executable), "ffmpeg")
+        if os.path.isfile(os.path.join(bundled, exe)):
+            os.environ["PATH"] = bundled + os.pathsep + os.environ.get("PATH", "")
+            logging.info("Usando FFmpeg incluido en %s", bundled)
+            return
     if shutil.which("ffmpeg") and shutil.which("ffprobe"):
         return
-    exe = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
     for folder in (base, os.path.join(base, "ffmpeg"), os.path.join(base, "ffmpeg", "bin"), os.path.join(base, "bin")):
         if os.path.isfile(os.path.join(folder, exe)):
             os.environ["PATH"] = folder + os.pathsep + os.environ.get("PATH", "")

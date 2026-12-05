@@ -1,0 +1,81 @@
+name: Release (Windows)
+
+# Al subir una etiqueta vX.YY (por ejemplo v1.05) se compila Cat Cinema Studio Pro para Windows
+# con PyInstaller, se le añade FFmpeg y se publica el .zip en la página de Releases.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: FFmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Pruebas (motor y lógica)
+        run: python -m unittest discover -s tests
+
+  windows:
+    needs: tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Dependencias
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Versión
+        id: ver
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path editor/branding.py -Pattern 'VERSION = "([^"]+)"').Matches[0].Groups[1].Value
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Compilar con PyInstaller
+        run: pyinstaller --noconfirm packaging/cat_cinema_studio_pro.spec
+
+      - name: Añadir FFmpeg
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile ffmpeg.zip
+          Expand-Archive ffmpeg.zip -DestinationPath ffmpeg_src
+          $bin = Get-ChildItem -Path ffmpeg_src -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          New-Item -ItemType Directory -Force -Path "dist/Cat Cinema Studio Pro/ffmpeg" | Out-Null
+          Copy-Item "$($bin.DirectoryName)/ffmpeg.exe","$($bin.DirectoryName)/ffprobe.exe" "dist/Cat Cinema Studio Pro/ffmpeg/"
+          Get-ChildItem -Path ffmpeg_src -Recurse -Filter LICENSE* | Select-Object -First 1 | Copy-Item -Destination "dist/Cat Cinema Studio Pro/ffmpeg/LICENSE.txt"
+
+      - name: Empaquetar
+        shell: pwsh
+        run: |
+          Copy-Item README.md "dist/Cat Cinema Studio Pro/"
+          $zip = "Cat_Cinema_Studio_Pro_${{ steps.ver.outputs.version }}_Windows.zip"
+          Compress-Archive -Path "dist/Cat Cinema Studio Pro" -DestinationPath $zip
+          "ZIP=$zip" >> $env:GITHUB_ENV
+
+      - name: Subir al release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Cat Cinema Studio Pro ${{ steps.ver.outputs.version }}
+          body_path: packaging/RELEASE_NOTES.md
+          files: ${{ env.ZIP }}
+
+      - name: Guardar como artefacto (ejecución manual)
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Cat_Cinema_Studio_Pro_Windows
+          path: ${{ env.ZIP }}
