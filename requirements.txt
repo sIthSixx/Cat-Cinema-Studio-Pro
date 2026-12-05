@@ -1,0 +1,10 @@
+PySide6>=6.6
+
+# Opcional: mejora de video (Exportar → Mejora de video)
+#   Motor clásico (sin GPU):  numpy, opencv-python
+#   Motor IA (GPU NVIDIA):    además torch (CUDA), basicsr, realesrgan
+# numpy
+# opencv-python
+# torch --index-url https://download.pytorch.org/whl/cu121
+# basicsr
+# realesrgan
