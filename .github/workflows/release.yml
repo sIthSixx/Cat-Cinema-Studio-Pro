@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   tests:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04   # FFmpeg 6.1, el mismo con el que se prueba el motor
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
