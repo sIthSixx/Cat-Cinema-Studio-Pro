@@ -1,6 +1,6 @@
 """Página «Importar» (Qt): tarjetas grandes para traer medios y la lista de proyectos recientes.
 
-Reglas tomadas de la página Importar de FilmCraft (escritas a nuestra manera): es una página completa, no un
+Es una página completa, no un
 panel con pestañas; cada tarjeta hace una sola cosa y, al terminar, te lleva a la página de Edición."""
 from __future__ import annotations
 

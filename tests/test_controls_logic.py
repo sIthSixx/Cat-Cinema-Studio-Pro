@@ -47,7 +47,7 @@ class Rows(unittest.TestCase):
         for prop, v in (("pos_x", 0.25), ("pos_y", -0.1), ("anchor_x", 0.5), ("opacity", 0.4), ("volume", 1.5),
                         ("scale", 120.0), ("rotation", 45.0)):
             self.assertAlmostEqual(cl.from_display(prop, cl.to_display(prop, v, 1920, 1080), 1920, 1080), v)
-        self.assertEqual(cl.to_display("pos_x", 0, 1920, 1080), 960)          # centro, como Premiere
+        self.assertEqual(cl.to_display("pos_x", 0, 1920, 1080), 960)          # centro del encuadre
         self.assertEqual(cl.to_display("pos_y", 0, 1920, 1080), 540)
         lo, hi = cl.display_range("opacity", 1920, 1080)
         self.assertEqual((lo, hi), (0.0, 100.0))

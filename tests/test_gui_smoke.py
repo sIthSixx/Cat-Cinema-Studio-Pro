@@ -47,7 +47,7 @@ class GuiSmokeTests(unittest.TestCase):
         self.app.processEvents()
         return w
 
-    def test_builds_and_has_the_premiere_layout(self):
+    def test_builds_and_has_the_editing_layout(self):
         w = self.window()
         from editor import dock_logic as dl
         for key in ("source", "program", "project", "timeline", "tools", "meters", "props", "controls"):

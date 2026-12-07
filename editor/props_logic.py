@@ -1,4 +1,4 @@
-"""Lógica sin Qt del panel Propiedades: reparto en secciones plegables (a la manera del panel de propiedades de FilmCraft).
+"""Lógica sin Qt del panel Propiedades: reparto en secciones plegables.
 
 Cada sección agrupa campos del Inspector (nombre, velocidad, texto…) y/o filas animables (posición, escala, opacidad, volumen…)
 con keyframes. Aquí solo se decide qué sección existe para cada tipo de clip y cuáles están abiertas."""
@@ -11,7 +11,7 @@ from .sync_logic import inspector_fields
 
 CLIP_FIELDS = ("name", "speed", "duration", "fade_in", "fade_out")
 TEXT_FIELDS = ("text", "size", "color", "position", "box")
-TRANSFORM_ROWS = ("pos", "anchor", "scale", "scale_w", "rotation", "opacity")      # orden de FilmCraft: posición, anclaje, escala, rotación, opacidad
+TRANSFORM_ROWS = ("pos", "anchor", "scale", "scale_w", "rotation", "opacity")      # orden: posición, anclaje, escala, rotación, opacidad
 AUDIO_ROWS = ("volume",)
 
 

@@ -378,7 +378,7 @@ class RenderedMotion(unittest.TestCase):
             motion.set_value(c, "rotation", 180, 0)
         v = self.render(setup, "anc.mp4")
         x0, y0, x1, y1 = bbox(frame_at(v, 0.5))
-        # Como en Premiere, el punto de anclaje queda clavado en la Posición (centro del encuadre, 160 px): la capa
+        # El punto de anclaje queda clavado en la Posición (centro del encuadre, 160 px): la capa
         # sin girar quedaría con su centro a 40 px a la izquierda (anclaje 80 px a la derecha × escala 0,5);
         # girada 180° alrededor de ese punto, queda 40 px a la derecha.
         self.assertAlmostEqual((x0 + x1) / 2, W / 2 + 0.25 * W * 0.5, delta=3)

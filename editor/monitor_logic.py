@@ -13,7 +13,7 @@ SAFE_TITLE = 0.8           # margen seguro de títulos
 def parse_typed_time(text: str, fps: float, current_frames: int = 0, drop: Optional[bool] = None) -> int:
     """Interpreta lo que se escribe en el campo de tiempo y devuelve el fotograma de destino.
 
-    Como en Premiere: «1000» = 00:00:10:00 (los dígitos se alinean por la derecha de dos en dos), «1.00» = 1 s 0 fotogramas
+    «1000» = 00:00:10:00 (los dígitos se alinean por la derecha de dos en dos), «1.00» = 1 s 0 fotogramas
     (los separadores : ; . , dividen los campos desde la derecha), «+15» / «-15» = 15 fotogramas desde el actual y
     «+1.00» / «-1.00» = desde el actual con segundos. Los campos pueden desbordar (90 fotogramas = 3 s a 30 fps).
     Lanza ValueError con un texto legible si no es un tiempo."""
@@ -101,7 +101,7 @@ def still_width(stage_width: int, factor: float) -> int:
 class FrameCache:
     """Fotogramas exactos ya renderizados (PNG), por número de fotograma y ancho. LRU pequeño, sin Qt.
 
-    Idea del servidor de fotogramas de FilmCraft: lo que ya se calculó no se vuelve a calcular, y mientras llega el
+    Servidor de fotogramas: lo que ya se calculó no se vuelve a calcular, y mientras llega el
     fotograma exacto se puede enseñar el más cercano ya calculado en vez de un salto a negro."""
 
     def __init__(self, capacity: int = 48):

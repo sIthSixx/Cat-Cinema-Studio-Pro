@@ -12,7 +12,7 @@ La disposición es un árbol pequeño de diccionarios (se guarda tal cual en los
 
 Operaciones (cada una devuelve un árbol nuevo; el original no se toca): cerrar, abrir, mover un panel a otro grupo o a
 un borde (dividiendo ese grupo), maximizar, cambiar un tamaño arrastrando, validar y reparar lo que venga de un archivo.
-También los espacios de trabajo de fábrica (la disposición de Premiere) y la lista de los del usuario.
+También los espacios de trabajo de fábrica y la lista de los del usuario.
 """
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ PANEL_TITLES: Dict[str, str] = {
 }
 PANEL_KEYS: Tuple[str, ...] = tuple(PANEL_TITLES)
 COMPACT = frozenset({"tools", "meters"})        # columnas finas: sin pestañas, solo un asa
-# Atajos de «Ventana» (los de Premiere: Mayús+1…9)
+# Atajos de «Ventana» (Mayús+1…9)
 PANEL_SHORTCUTS: Dict[str, str] = {"project": "Shift+1", "source": "Shift+2", "timeline": "Shift+3", "program": "Shift+4",
                                    "controls": "Shift+5", "mixer": "Shift+6", "effects": "Shift+7", "browser": "Shift+8"}
 
@@ -240,7 +240,7 @@ def move(node: Node, key: str, target: str, zone: str = "center", index: Optiona
 
 
 def maximized(node: Node, key: str) -> Node:
-    """El árbol que se ve al maximizar un panel (` en Premiere): solo su grupo, con ese panel delante."""
+    """El árbol que se ve al maximizar un panel (tecla `): solo su grupo, con ese panel delante."""
     path = find_group(node, key)
     if path is None:
         return copy.deepcopy(node)
@@ -358,7 +358,7 @@ def missing(node: Optional[Node], required: Iterable[str]) -> List[str]:
     return [k for k in required if k not in have]
 
 
-# ---- espacios de trabajo de fábrica (la disposición de Premiere) --------------------------------------
+# ---- espacios de trabajo de fábrica ------------------------------------------------------------------
 
 WORKSPACES: Tuple[str, ...] = ("Importar", "Edición", "Recorte", "Color", "Ensamblaje", "Efectos", "Audio",
                                "Subtítulos y gráficos", "Todos los paneles")
@@ -417,7 +417,7 @@ def workspace(name: str) -> Node:
                       hsplit(ratio(0.5), tabs(["source", "controls", "mixer", "text"]),
                              hsplit(ratio(0.6), tabs(["program"]), tabs(["props", "color", "scopes", "graphics", "essential"]))),
                       hsplit(ratio(0.26), tabs(list(BIN_GROUP) + ["metadata", "timecode", "notes", "events", "progress"]), _bottom()))
-    # Edición (la de la captura de Premiere): Origen y compañía | Programa | Propiedades, y abajo Proyecto | Secuencia
+    # Edición: Origen y compañía | Programa | Propiedades, y abajo Proyecto | Secuencia
     return vsplit(ratio(0.57),
                   hsplit(fixed_b(430),
                          hsplit(ratio(0.5), tabs(["source", "controls", "mixer"]), tabs(["program"])),

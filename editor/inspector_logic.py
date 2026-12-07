@@ -1,6 +1,5 @@
 """Lógica sin Qt de los paneles Código de tiempo, Metadatos, Notas, Eventos y Progreso.
-
-Reglas tomadas de los paneles equivalentes de FilmCraft (escritas a nuestra manera)."""
+"""
 from __future__ import annotations
 
 import logging
@@ -41,7 +40,7 @@ class TimecodeRow:
 
 
 def format_time(t: float, fps: float, display: str = "timecode") -> str:
-    """El tiempo `t` (segundos) en la forma de mostrarlo elegida (como Premiere: código, pies+fotogramas, fotogramas…)."""
+    """El tiempo `t` (segundos) en la forma de mostrarlo elegida (código, pies+fotogramas, fotogramas…)."""
     fps = max(1.0, fps)
     t = max(0.0, t)
     frames = int(round(t * fps))

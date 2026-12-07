@@ -1,5 +1,5 @@
 """
-Intercambio de líneas de tiempo con otros editores (SIN Qt): EDL CMX 3600, OpenTimelineIO y Final Cut Pro 7 XML (xmeml).
+Intercambio de líneas de tiempo con otros editores (SIN Qt): EDL CMX 3600, OpenTimelineIO y XML de línea de tiempo (xmeml).
 
 * Exportar: EDL (una pista de video, o todas), OTIO (todas las pistas, con huecos, transiciones y velocidad) y XML de FCP7.
 * Importar: EDL y OTIO. Devuelve una lista de «elementos» (dict) que `editor.controller` coloca en la secuencia; los archivos
@@ -358,7 +358,7 @@ def from_otio(data: Any) -> List[Item]:
     return items
 
 
-# ---- Final Cut Pro 7 XML (xmeml) --------------------------------------------------------------------------
+# ---- XML de línea de tiempo (xmeml) ------------------------------------------------------------------------
 
 def _sub(parent: ET.Element, tag: str, text: Any = None, **attrs) -> ET.Element:
     el = ET.SubElement(parent, tag, {k: str(v) for k, v in attrs.items()})
@@ -374,7 +374,7 @@ def _rate(parent: ET.Element, fps: float) -> None:
 
 
 def to_fcp7_xml(project: Project) -> str:
-    """XML «xmeml» versión 4 que abren Premiere, DaVinci Resolve y Final Cut 7."""
+    """XML «xmeml» versión 4 (formato de intercambio estándar entre editores)."""
     fps = project.fps
     root = ET.Element("xmeml", {"version": "4"})
     seq = _sub(root, "sequence", id="sequence-1")
@@ -475,4 +475,4 @@ def write_text(path: str, text: str) -> None:
 
 
 FORMATS = {"edl": "Lista de decisiones de edición (EDL CMX 3600)", "otio": "OpenTimelineIO (.otio)",
-           "xml": "Final Cut Pro 7 XML (.xml)"}
+           "xml": "XML de línea de tiempo (.xml)"}

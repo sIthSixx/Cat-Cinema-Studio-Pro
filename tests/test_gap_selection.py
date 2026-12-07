@@ -1,4 +1,4 @@
-"""Selección de huecos (FilmCraft): clic en un hueco lo selecciona; Mayús+Supr lo cierra; Supr a secas no toca nada."""
+"""Selección de huecos: clic en un hueco lo selecciona; Mayús+Supr lo cierra; Supr a secas no toca nada."""
 import sys
 import unittest
 from pathlib import Path

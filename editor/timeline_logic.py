@@ -43,7 +43,7 @@ def fmt_clock(t: float) -> str:
 
 
 def fmt_tc(t: float, fps: float) -> str:
-    """HH:MM:SS:FF, el contador de tiempo estilo Premiere."""
+    """HH:MM:SS:FF, el contador de tiempo de los editores de video."""
     fps = max(1.0, fps)
     frames_total = int(round(max(0.0, t) * fps))
     f = frames_total % int(round(fps))
@@ -310,7 +310,7 @@ class TimelineView:
 
     def trim_kind(self, tool: str, edge_clip: str, edge: str, shift: bool, ctrl: bool) -> str:
         """Qué recorte empieza un clic en un borde: 'trim' | 'ripple' | 'roll' | 'stretch' | '' (la herramienta no recorta ahí).
-        Selección: Ctrl+Mayús = rolling, Ctrl = ripple, sin tecla = recorte normal (como Premiere)."""
+        Selección: Ctrl+Mayús = rolling, Ctrl = ripple, sin tecla = recorte normal."""
         if tool == "select":
             kind = "roll" if (ctrl and shift) else "ripple" if ctrl else "trim"
         elif tool == "ripple":

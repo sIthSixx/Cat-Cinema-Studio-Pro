@@ -1,6 +1,6 @@
 """Servidor de fotogramas (SIN Qt): compone la secuencia con FFmpeg y guarda los fotogramas listos.
 
-Diseño tomado del servidor de fotogramas de FilmCraft, escrito a nuestra manera:
+Cómo funciona:
 
 * los fotogramas se piden por número y se guardan en una caché con presupuesto de bytes (se descarta lo que hace más tiempo
   que no se usa); lo que ya está calculado no se vuelve a calcular;

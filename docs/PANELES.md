@@ -1,6 +1,6 @@
-# Paneles de Cat Cinema Studio Pro 1.05
+# Paneles de Cat Cinema Studio Pro
 
-Cada panel usa los nombres nativos de un editor profesional (Premiere Pro). Todo lo que hacen se aplica de verdad al video
+Cada panel usa los nombres de siempre en la edición de video profesional. Todo lo que hacen se aplica de verdad al video
 (vista previa en el monitor + exportación con FFmpeg).
 
 ## Cómo funciona la ventana (1.01, ajustada en 1.02)
@@ -18,7 +18,7 @@ Cada panel usa los nombres nativos de un editor profesional (Premiere Pro). Todo
 ## Menús
 
 **Archivo** (Nuevo, Abrir, reciente, Guardar, Guardar como, **Guardar una copia**, **Revertir**, Importar, **Exportar ▸** medios, fotograma, EDL,
-OpenTimelineIO, Final Cut XML, subtítulos, marcadores CSV · **Importar desde otro editor ▸** EDL/OTIO) · **Edición** · **Clip** (insertar/sobrescribir, enlazar,
+OpenTimelineIO, XML de línea de tiempo, subtítulos, marcadores CSV · **Importar desde otro editor ▸** EDL/OTIO) · **Edición** · **Clip** (insertar/sobrescribir, enlazar,
 activar, texto, color, **Velocidad/duración**, **Fotograma congelado**, proxies) · **Secuencia** (render de vista previa, pistas, ediciones, **Cerrar hueco**,
 Levantar/Extraer, zoom, herramientas) · **Marcadores** · **Gráficos y títulos** (plantillas, subtítulos .srt/.vtt) · **Ver** · **Ventana** · **Ayuda**.
 
@@ -76,13 +76,9 @@ Atajos personalizables en **Ayuda → Personalizar atajos…**
 
 ## Cat Color
 
-Módulo de color propio (inspirado en los clásicos de estilización, sin usar nada de Lumetri): Básico (exposición, contraste, luces, sombras,
+Módulo de color propio : Básico (exposición, contraste, luces, sombras,
 blancos, negros, temperatura, tinte) → Saturación/Vibración → Ruedas (sombras, medios, luces) → HSL → Curvas → Creativo (grano, nitidez, desenfoque,
 resplandor, sepia, blanco y negro) → Viñeta. 18 looks con intensidad, miniaturas reales de cada look sobre el fotograma del cabezal.
 
 **Quitar color (croma) con gotero:** activa el gotero, haz clic en un color del Programa y ese color se elimina **solo en ese clip**
 (se pueden añadir varios colores, quitarlos uno a uno, y cada fragmento tras la cuchilla es independiente).
-
-## Fuentes consultadas
-
-Evergreen Help Wiki (Lumetri y keyframes), lista de efectos de Adobe, guía de interfaz de Noble Desktop, Adobe Essential Sound y reseñas de Color Efex.

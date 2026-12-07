@@ -1,4 +1,4 @@
-"""Operaciones de edición estilo Premiere (sin FFmpeg ni Qt)."""
+"""Operaciones de edición (sin FFmpeg ni Qt)."""
 import sys
 import tempfile
 import unittest

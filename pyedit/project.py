@@ -11,7 +11,7 @@ Track     una pista (video o audio). Orden en la lista: V1, V2, V3, A1, A2, A3.
 TClip     un clip colocado en la línea de tiempo en un instante exacto.
           kind = "video" | "audio" | "image" | "text"
           Un video con audio se inserta como DOS clips enlazados (mismo `link`):
-          uno en una pista de video y otro en una de audio, igual que en Premiere.
+          uno en una pista de video y otro en una de audio.
 
 Las operaciones (insert_media, move, trim, split, delete, set_props) modifican el
 proyecto en el sitio. El deshacer se resuelve afuera con instantáneas (to_dict).
@@ -45,7 +45,7 @@ EPS = 1e-6
 DEFAULT_IMAGE_DURATION = 5.0
 DEFAULT_TEXT_DURATION = 3.0
 MAX_TRACKS_PER_KIND = 16
-# Etiquetas de color de los clips (como en Premiere): clave → nombre visible. Los colores los pone el tema de la interfaz.
+# Etiquetas de color de los clips: clave → nombre visible. Los colores los pone el tema de la interfaz.
 CLIP_LABELS = {"rojo": "Rojo", "naranja": "Naranja", "amarillo": "Amarillo", "verde": "Verde",
                "cian": "Cian", "violeta": "Violeta", "rosa": "Rosa"}
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".bmp", ".webp")
@@ -152,7 +152,7 @@ class Project:
     media: List[str] = field(default_factory=list)        # panel de medios (bin)
     seq_in: Optional[float] = None                        # rango marcado para exportar
     seq_out: Optional[float] = None
-    ripple_markers: bool = False                          # los marcadores se mueven con las ediciones ripple (preferencia de Premiere)
+    ripple_markers: bool = False                          # los marcadores se mueven con las ediciones ripple (preferencia)
     markers: List[dict] = field(default_factory=list)    # marcadores de la secuencia: {"t", "name", "color", "comment", "dur"}
     bins: List[dict] = field(default_factory=list)       # contenedores del panel Proyecto: {"id", "name", "parent"}
     media_bin: Dict[str, str] = field(default_factory=dict)   # ruta del medio -> id del contenedor (sin entrada = raíz)
@@ -930,7 +930,7 @@ class Project:
         return len(removed)
 
 
-    # ---- operaciones tipo Premiere: levantar, extraer, recorte ripple, enlazar, marcadores -----------
+    # ---- operaciones de edición: levantar, extraer, recorte ripple, enlazar, marcadores -----------
 
     def _unlocked(self) -> List[TClip]:
         return [c for c in self.clips if not self.tracks[c.track].locked]

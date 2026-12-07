@@ -202,7 +202,7 @@ class Controller:
         self.notify("selection")
 
     def select_gap(self, track: int, t: float) -> bool:
-        """Selecciona el hueco vacío de la pista `track` que contiene t (como en FilmCraft). False si ahí hay un clip."""
+        """Selecciona el hueco vacío de la pista `track` que contiene t. False si ahí hay un clip."""
         gap = self.project.gap_at(t, track) if 0 <= track < len(self.project.tracks) else None
         if gap is None:
             return False
@@ -709,7 +709,7 @@ class Controller:
         return (a, b) if b - a > EPS else None
 
 
-    # ---- edición estilo Premiere: levantar, extraer, recorte ripple, enlazar, marcadores ---------------
+    # ---- edición: levantar, extraer, recorte ripple, enlazar, marcadores ---------------
 
     def _range_or_none(self) -> Optional[Tuple[float, float]]:
         rng = self.export_range()

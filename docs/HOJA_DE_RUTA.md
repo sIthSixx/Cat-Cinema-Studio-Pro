@@ -1,25 +1,7 @@
 # Hoja de ruta — Cat Cinema Studio Pro
 
-Funciones esenciales de un editor de video profesional, tomando como referencia **Premiere Pro**, **Avid Media Composer**
-y **Vegas Pro**, ordenadas **de lo más fácil a lo más difícil** de construir en este proyecto (Python + PySide6 + FFmpeg).
-Estado: ✔ hecho · ◐ parcial · ○ pendiente.
-
-## Fuentes de la investigación
-
-* [Media Composer vs Premiere Pro (Editors Keys, 2026)](https://www.editorskeys.com/blogs/news/media-composer-vs-premiere-pro-which-video-editing-software-is-best-in-2026)
-* [Avid: Media Composer vs Adobe Premiere](https://www.avid.com/resource-center/media-composer-vs-adobe-premiere)
-* [Funciones de Vegas Pro](https://vegascreativesoftware.com/vegas-pro/features/)
-* [Novedades de Premiere Pro (Adobe)](https://helpx.adobe.com/premiere-pro/using/whats-new/2025-5.html)
-
-Qué aporta cada uno (resumen de esas fuentes):
-
-* **Premiere Pro:** espacios de trabajo y atajos personalizables, herramientas de recorte (ripple, roll, slip, slide),
-  edición de tres puntos, multicámara, edición por transcripción, subtítulos, Lumetri (color), proxies, formatos amplios, pistas ilimitadas.
-* **Avid Media Composer:** bins y clips maestros para proyectos enormes, edición Origen/Registro (insertar, sobrescribir,
-  levantar, extraer), modo Trim fotograma a fotograma, edición dirigida por teclado, multicámara, proxies con vínculo a originales.
-* **Vegas Pro:** línea de tiempo muy directa (arrastrar y soltar), fundidos cruzados automáticos al solapar clips, anidar
-  secuencias, pistas reordenables/recoloreables/agrupables con silencio y solo, mezclador de audio con buses y automatización,
-  efectos guardables, composición con modos de mezcla, máscaras, corrección de color con LUT y scopes.
+Funciones esenciales de un editor de video profesional, ordenadas **de lo más fácil a lo más difícil** de construir
+en este proyecto (Python + PySide6 + FFmpeg). Estado: ✔ hecho · ◐ parcial · ○ pendiente.
 
 ## Nivel 1 — fácil (base de uso diario)
 
@@ -31,12 +13,12 @@ Qué aporta cada uno (resumen de esas fuentes):
 | Deshacer / rehacer ilimitado, guardar/abrir proyecto | ✔ |
 | Marcadores de secuencia | ✔ |
 | Espacios de trabajo (paneles móviles) | ✔ |
-| Atajos como Premiere | ✔ (herramientas A/B/N/R/Y/U/H/Z) |
+| Atajos de edición estándar (J/K/L, I/O, Q/W…) | ✔ (herramientas A/B/N/R/Y/U/H/Z) |
 | Añadir / quitar pistas de video y audio | ✔ |
 | Silenciar / solo por pista, renombrar pistas | ✔ |
-| Fundido cruzado automático al solapar clips (Vegas) | ○ |
+| Fundido cruzado automático al solapar clips | ○ |
 | Cerrar huecos, velocidad con ripple, fotograma congelado | ✔ (1.01) |
-| Intercambio EDL / OpenTimelineIO / Final Cut XML | ✔ (1.01) |
+| Intercambio EDL / OpenTimelineIO / XML de línea de tiempo | ✔ (1.01) |
 | Subtítulos .srt / .vtt | ✔ (1.01) |
 | Rolling (N), Slide (U), Rate stretch (R), Slip (Y) | ✔ (1.02) |
 | Cola de exportación (varios trabajos) | ✔ (1.02) |

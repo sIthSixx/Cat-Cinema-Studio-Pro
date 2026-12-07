@@ -3,7 +3,7 @@ pyedit.layer - cómo se dibuja un clip con movimiento (posición, escala, rotaci
 
 Qt-free. Devuelve trozos del filter_complex que `build_render_command` inserta.
 
-Modelo geométrico (igual que Premiere, con estas convenciones):
+Modelo geométrico (con estas convenciones):
   * El clip se ajusta al encuadre de la secuencia (como siempre) y esa imagen ajustada es el 100 %.
   * Posición y punto de anclaje se guardan como fracción del ancho/alto de la secuencia (0 = centro).
   * Un punto q de la imagen termina en:  P + R(θ)·S·(q − A),  con P la posición, A el anclaje, S la escala

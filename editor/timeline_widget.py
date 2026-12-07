@@ -215,7 +215,7 @@ class TimelineCanvas(QWidget):
         body_top = y + CLIP_HEAD_H
         body_h = ch - CLIP_HEAD_H
 
-        # zoom adaptativo: muy alejado (o pista/clip diminutos) = bloque de color sólido, como en Premiere
+        # zoom adaptativo: muy alejado (o pista/clip diminutos) = bloque de color sólido
         level = detail_level(self.view.pps, cw, body_h)
         if level == "full" and c.kind == "video":
             vis0, vis1 = max(x, HEADER_W), min(x + cw, w)
@@ -262,7 +262,7 @@ class TimelineCanvas(QWidget):
         p.drawText(QRectF(x + 5, y, cw - 8, CLIP_HEAD_H), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
                    fm.elidedText(label, Qt.TextElideMode.ElideRight, max(1, int(cw - 10))))
         if c.kind == "audio" and body_h >= 22 and cw >= 40:
-            ly = self.view.volume_line_y(c)                      # línea de volumen arrastrable (como en Premiere)
+            ly = self.view.volume_line_y(c)                      # línea de volumen arrastrable
             p.setPen(QPen(QColor("#fbbf24") if self.view.mode == "volume" and self.view._clip_id == c.id
                           else QColor(250, 204, 21, 190), 1.5))
             p.drawLine(QPointF(max(x, HEADER_W), ly), QPointF(min(x + cw, w), ly))
@@ -811,7 +811,7 @@ class TimelinePanel(QWidget):
         bar.setContentsMargins(6, 4, 6, 4)
         for w in (self.btn_select, self.btn_razor, self.btn_snap):
             w.setParent(self)
-            w.hide()                      # las herramientas viven en la barra vertical (ToolsPanel), como en Premiere
+            w.hide()                      # las herramientas viven en la barra vertical (ToolsPanel)
         for w in (btn_out, btn_in, btn_fit):
             bar.addWidget(w)
         bar.addSpacing(8)

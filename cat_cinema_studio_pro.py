@@ -1,6 +1,6 @@
 """
-Cat Cinema Studio Pro — editor de video estilo Premiere Pro.
-Creado por César Neftalí Ureña · Todos los derechos reservados · Sello: Vibe Code Lab
+Cat Cinema Studio Pro — editor de video profesional, libre y gratuito.
+Creado por César Neftalí Ureña · Software libre (GNU GPL v3 o posterior, ver LICENSE) · Sello: Vibe Code Lab
 
 Para abrirlo: ejecuta ESTE archivo (clic derecho > Run 'cat_cinema_studio_pro' en PyCharm).
 

@@ -1,7 +1,7 @@
 """
 Controles del clip (Qt): posición, escala, rotación, punto de anclaje, opacidad y volumen, con cronómetro y keyframes.
 
-Se parece a «Controles de efectos» de Premiere: cada fila tiene el cronómetro (encenderlo anima la propiedad; apagarlo
+Cada fila tiene el cronómetro (encenderlo anima la propiedad; apagarlo
 borra sus keyframes), los botones ◀ ◆ ▶ (keyframe anterior / agregar o quitar / siguiente), un botón para restablecer y,
 debajo, un carril con los keyframes del clip: clic = ir a ese instante, arrastrar un diamante = moverlo en el tiempo,
 clic derecho = interpolación o eliminar. Si cambias un valor en una propiedad animada se crea un keyframe en el cabezal.
@@ -147,7 +147,7 @@ class RowWidget(QWidget):
             sp.valueChanged.connect(lambda _v, pr=prop: self.panel.on_value_changed(self, pr))
             self.spins[prop] = sp
 
-        self.sliders: Dict[str, QSlider] = {}              # deslizadores (como Premiere): arrastrar cambia el video en vivo
+        self.sliders: Dict[str, QSlider] = {}              # deslizadores: arrastrar cambia el video en vivo
         for prop in row.props:
             sl = QSlider(Qt.Orientation.Horizontal)
             lo, hi = cl.soft_range(prop, 1920, 1080)

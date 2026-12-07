@@ -1,4 +1,4 @@
-"""Barra vertical de herramientas, a la izquierda de la línea de tiempo (como la de Premiere Pro)."""
+"""Barra vertical de herramientas, a la izquierda de la línea de tiempo."""
 from __future__ import annotations
 
 from typing import Callable

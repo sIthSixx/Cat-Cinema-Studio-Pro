@@ -93,7 +93,7 @@ def display_range(prop: str, w: int, h: int) -> Tuple[float, float]:
 
 
 def soft_range(prop: str, w: int, h: int) -> Tuple[float, float]:
-    """Rango cómodo del deslizador (el campo numérico admite más): como los límites suaves de Premiere."""
+    """Rango cómodo del deslizador (el campo numérico admite más) (límites suaves)."""
     if prop in ("pos_x", "anchor_x"):
         return -w * 0.5, w * 1.5
     if prop in ("pos_y", "anchor_y"):

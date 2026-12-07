@@ -1,4 +1,4 @@
-"""Reparto del panel Propiedades en secciones (FilmCraft: Transformar / Audio / velocidad)."""
+"""Reparto del panel Propiedades en secciones (Transformar / Audio / velocidad)."""
 import sys
 import unittest
 from pathlib import Path
@@ -15,7 +15,7 @@ def keys(sections):
 
 
 class SectionsTest(unittest.TestCase):
-    def test_video_has_clip_and_transform_in_filmcraft_order(self):
+    def test_video_has_clip_and_transform_in_order(self):
         s = props_sections("video")
         self.assertEqual(keys(s), ["clip", "transform"])
         self.assertEqual(s[1].rows, ("pos", "anchor", "scale", "rotation", "opacity"))

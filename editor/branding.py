@@ -11,8 +11,9 @@ VERSION = "1.05"
 VERSION_LABEL = f"Versión {VERSION}"
 APP_TITLE = "Cat Cinema Studio Pro"
 BRAND = "Vibe Code Lab"                     # sello / marca secundaria de César (su empresa ficticia); NO es el desarrollador
-COPYRIGHT = "© 2026 César Neftalí Ureña. Todos los derechos reservados."
-CREDITS = "© César Ureña · Todos los derechos reservados"
+LICENSE = "GPL-3.0-or-later"              # software libre, como Blender: gratis para usar, estudiar, cambiar y compartir
+COPYRIGHT = "© 2026 César Neftalí Ureña. Software libre bajo la licencia GNU GPL v3 o posterior."
+CREDITS = "© César Ureña · Libre y gratuito (GPL-3.0)"
 
 # Mensajes de la pantalla de inicio, en el orden en que se muestran al arrancar.
 SPLASH_STEPS = ("Iniciando…", "Cargando el espacio de trabajo…", "Buscando tu tarjeta gráfica…", "Cargando plugins…", "Listo")

@@ -1,4 +1,4 @@
-Primer release de **Cat Cinema Studio Pro**, editor de video multipista estilo Premiere Pro creado por **César Neftalí Ureña**.
+Primer release de **Cat Cinema Studio Pro**, programa profesional de edición de video, libre y gratuito, creado por **César Neftalí Ureña**.
 
 ## Descargar y abrir (Windows)
 
@@ -10,7 +10,7 @@ Si Windows SmartScreen avisa ("Windows protegió su PC"), pulsa **Más informaci
 
 ## Qué trae
 
-- Edición multipista con monitores de Origen y Programa, línea de tiempo con miniaturas y ondas, herramientas y atajos de Premiere.
+- Edición multipista con monitores de Origen y Programa, línea de tiempo con miniaturas y ondas, herramientas y atajos de edición estándar.
 - Recortes ripple/roll/slip/slide, marcadores, bloqueo de sincronía y pistas de destino, selección de huecos.
 - Controles de efectos y Propiedades con keyframes, transiciones, efectos, Cat Color, mezclador y sonido esencial.
 - Ámbitos de video (forma de onda, parada, histograma, vectorscopios), texto y subtítulos (.srt/.vtt), EDL/OTIO/XML.
@@ -18,4 +18,4 @@ Si Windows SmartScreen avisa ("Windows protegió su PC"), pulsa **Más informaci
 
 El código fuente está en este repositorio. El motor de mejora por IA (Real-ESRGAN) no va dentro del .exe: necesita PyTorch con CUDA instalado aparte.
 
-© 2026 César Neftalí Ureña — todos los derechos reservados.
+© 2026 César Neftalí Ureña — software libre bajo la GNU GPL v3 o posterior.

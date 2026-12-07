@@ -26,7 +26,7 @@ class ProjectView:
 
 
 def project_view(project: Project, bin_id: str = "", needle: str = "") -> ProjectView:
-    """Contenido de un contenedor. Con texto de búsqueda se mira en TODO el proyecto (como Premiere)."""
+    """Contenido de un contenedor. Con texto de búsqueda se mira en TODO el proyecto."""
     needle = needle.strip().lower()
     if needle:
         bins = [b for b in project.bins if needle in b["name"].lower()]

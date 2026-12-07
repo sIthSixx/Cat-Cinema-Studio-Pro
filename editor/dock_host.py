@@ -1,5 +1,5 @@
 """
-Paneles acoplables propios (Qt): grupos de pestañas dentro de divisores que se arrastran, como en Premiere Pro.
+Paneles acoplables propios (Qt): grupos de pestañas dentro de divisores que se arrastran.
 
 Toda la lógica del árbol está en `dock_logic` (sin Qt, probada). Aquí solo se dibuja:
 

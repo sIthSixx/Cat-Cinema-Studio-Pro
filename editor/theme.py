@@ -108,7 +108,7 @@ QLineEdit, QPlainTextEdit, QSpinBox, QDoubleSpinBox, QComboBox {
 QLineEdit:focus, QPlainTextEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus { border-color: @accent@; }
 QComboBox QAbstractItemView { background-color: @panel2@; color: @text@; selection-background-color: @accent@; }
 
-/* ---- listas y pestañas (planas, con subrayado como Premiere) ---- */
+/* ---- listas y pestañas (planas, con subrayado) ---- */
 QListWidget { background-color: @field@; color: #d4d4d4; border: 1px solid @border@; padding: 3px; }
 QListWidget::item { padding: 4px; border-radius: 2px; }
 QListWidget::item:selected { background-color: @accent@; color: @on_accent@; }

@@ -828,7 +828,7 @@ class ProgramMonitor(MonitorBase):
         self.fs.start_stream(n)
         self._last_restart = time.monotonic()
         if self.engine.playing:
-            self.engine.clock.hold()                           # precarga como FilmCraft: el reloj espera a los primeros fotogramas
+            self.engine.clock.hold()                           # precarga: el reloj espera a los primeros fotogramas
             self._held = True
             self._preroll_deadline = time.monotonic() + PREROLL_TIMEOUT_S
             self._preroll_timer.start()
@@ -1067,7 +1067,7 @@ class ProgramMonitor(MonitorBase):
             self.status.emit("Marca una entrada y una salida primero (I y O).")
 
     def set_resolution(self, factor: float) -> None:
-        """Resolución de reproducción (como Premiere): menos píxeles en el fotograma exacto que se renderiza en pausa."""
+        """Resolución de reproducción: menos píxeles en el fotograma exacto que se renderiza en pausa."""
         self.res_factor = float(factor)
         for act, f in self._res_actions:
             act.setChecked(abs(f - factor) < 1e-9)
@@ -1489,7 +1489,7 @@ class SourceMonitor(MonitorBase):
         self.player.setPosition(min(new, dur) if dur > 0 else new)
 
     def _fill_more_menu(self) -> None:
-        """Menú «⋯»: lo que Premiere esconde fuera del transporte principal."""
+        """Menú «⋯»: lo que no cabe en el transporte principal."""
         m = self.menu_more
         m.clear()
         m.addAction("Anterior de la lista", self.play_previous)

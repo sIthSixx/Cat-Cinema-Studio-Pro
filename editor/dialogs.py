@@ -486,7 +486,7 @@ class ExportDialog(QDialog):
         self.range_strip.set_position(controller.playhead, follow=False)
         self.range_strip.seek_requested.connect(lambda t: self.range_strip.set_position(t, follow=False))
         self.range_strip.marks_changed.connect(self._strip_marks_changed)
-        # ---- el formulario se reparte en TRES columnas, como la pestaña Exportar de FilmCraft ------------
+        # ---- el formulario se reparte en TRES columnas ------------------------------------------------------
         # izquierda: destinos + cola · centro: ajustes en secciones plegables · derecha: vista previa y rango
         range_box = QWidget()
         rb = QVBoxLayout(range_box)

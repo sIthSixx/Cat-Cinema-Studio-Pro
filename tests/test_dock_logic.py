@@ -19,7 +19,7 @@ class WorkspacesTest(unittest.TestCase):
                     continue
                 self.assertIn(core, have, f"{name} sin {core}")
 
-    def test_editing_matches_the_premiere_layout(self):
+    def test_editing_has_the_expected_layout(self):
         t = d.workspace("Edición")
         self.assertTrue(t["v"])                                          # arriba / abajo
         top, bottom = t["a"], t["b"]

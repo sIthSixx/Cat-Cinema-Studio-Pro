@@ -1,4 +1,4 @@
-"""Ámbitos de video (forma de onda, parada, histograma, vectorscopios): matemática de FilmCraft reescrita."""
+"""Ámbitos de video (forma de onda, parada, histograma, vectorscopios): la matemática."""
 import math
 import sys
 import time

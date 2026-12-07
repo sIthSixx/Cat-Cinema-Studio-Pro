@@ -1,4 +1,4 @@
-"""Bloqueo de sincronía y pistas de destino por pista (FilmCraft: sync lock / targeting)."""
+"""Bloqueo de sincronía y pistas de destino por pista (sync lock / targeting)."""
 import sys
 import unittest
 from pathlib import Path

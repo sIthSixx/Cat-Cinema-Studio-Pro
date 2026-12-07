@@ -227,7 +227,7 @@ class MixerPanel(QWidget):
 
 
 class MetersPanel(QWidget):
-    """Medidores de audio del general (estrecho, como el de Premiere junto a la secuencia)."""
+    """Medidores de audio del general (estrecho, junto a la secuencia)."""
 
     def __init__(self, controller: Controller, cache: MediaCache, parent=None):
         super().__init__(parent)

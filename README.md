@@ -1,8 +1,9 @@
 # Cat Cinema Studio Pro
 
-Editor de video multipista con la disposición de un editor profesional (monitores de **Origen** y **Programa**,
-panel **Proyecto**, **Controles del clip** y **Secuencia**), escrito en Python + PySide6 sobre FFmpeg.
-Creado por **César Neftalí Ureña** — © 2026, todos los derechos reservados. Sello: Vibe Code Lab.
+**Programa profesional de edición de video, libre y gratuito.** La idea es la misma que la de Blender: una alternativa
+completa que cualquiera puede descargar, usar, estudiar y compartir sin pagar nada. Escrito en Python + PySide6 sobre FFmpeg.
+
+Creado por **César Neftalí Ureña** · Sello: **Vibe Code Lab** · Licencia: [GNU GPL v3 o posterior](LICENSE).
 
 > **Versión 1.05.** El motor (efectos, transiciones, Cat Color, mezcla, exportación) está probado con FFmpeg real
 > (540+ pruebas automáticas). La ventana se verificó con un simulador de Qt, pero **aún no se ha ejecutado con Qt real**
@@ -23,21 +24,21 @@ En la página **Releases** de este repositorio descarga `Cat_Cinema_Studio_Pro_<
 Comprobación opcional: `python -m unittest discover -s tests -v` (las pruebas de ventana se activan solas al
 tener PySide6).
 
-## Disposición (como Premiere Pro)
+## Disposición
 
 Páginas arriba: **Importar · Edición · Recorte · Color · Exportar**. Cada una tiene su disposición de paneles; la lista y el
 detalle de cada panel están en `docs/PANELES.md`.
 
 ## Atajos
 
-Son los de Premiere Pro (los que tienen equivalente aquí). Lista completa dentro del programa con **F1**. Los más usados:
+Son los atajos de siempre en la edición de video. Lista completa dentro del programa con **F1**. Los más usados:
 
 `Espacio` reproducir · `J K L` atrás/stop/adelante (repetir = más rápido) · `I` `O` entrada/salida (en Origen o en la
 Secuencia según el panel enfocado) · `,` `.` insertar/sobrescribir · `Ctrl+K` cortar · `Q` `W` recorte ripple ·
 `E` extender edición · `;` `'` levantar/extraer · `M` marcador · `Ctrl+L` enlazar · `Mayús+E` activar/desactivar clip ·
 `F` fotograma de coincidencia · `Ctrl+M` exportar · `Ctrl+Z` deshacer.
 
-Diferencias a propósito: `T` añade un texto directamente en el cabezal (Premiere activa la herramienta de texto).
+`T` añade un texto directamente en el cabezal.
 Herramientas: A (pista hacia delante), B (ripple), Y (slip), H (mano), Z (zoom); N, U y R aún no existen. Los atajos se cambian en **Ayuda → Personalizar atajos…**
 
 ## Línea de tiempo
@@ -118,7 +119,7 @@ Mira `plugins/_ejemplo_rescalador.py` y `pyedit/plugins.py`: un archivo `.py` en
 * **Selección de huecos:** clic en un tramo vacío de una pista lo selecciona (se ve con borde punteado); **Mayús+Supr** o «Eliminar y cerrar hueco» lo cierra (con las reglas de sincronía), Supr a secas no toca nada. Se puede deshacer.
 * **Ámbitos de video** (panel nuevo, en las páginas Color y «Todos los paneles»): forma de onda (RGB, Luma, YC, YC sin croma), parada (RGB, YUV, RGB-blanco), histograma y vectorscopios YUV (con marcas 75/100 % y línea de tono de piel) y HLS, sobre el fotograma del monitor de Programa. Menú ⚙: qué ámbitos ver, espacio de color (Rec. 601/709/2020), brillo, limitar señal. Solo analiza la imagen, no la cambia.
 
-## Novedades de la 1.04 (migración de FilmCraft, reglas reescritas a nuestra manera)
+## Novedades de la 1.04
 
 * **Bloqueo de sincronía y pista de destino por pista:** en la cabecera de cada pista hay dos botones nuevos (**D** = destino, **⇄** = sincronía; también en el menú de clic derecho de la pista). **Levantar** actúa solo sobre las pistas de destino; **Extraer** sobre las de destino y las de sincronía; **Insertar, Extraer, Borrar con ripple y Cerrar hueco** desplazan solo las pistas con sincronía (más la pista donde se borra/inserta). Una pista bloqueada (candado) no se toca nunca. Todo viene activado por defecto, así que nada cambia hasta que lo uses; los proyectos viejos se abren igual.
 * **Propiedades en secciones plegables** (Clip · Texto · Transformar · Audio): cabecera con el color de etiqueta y el nombre del clip, filas de Posición / Anclaje / Escala / Rotación / Opacidad y Nivel de audio con valor, **◀ ◆ ▶** de keyframes bajo el cabezal y **↺ restablecer**; lo plegado se recuerda. Los cambios modifican el video de verdad (son los mismos keyframes que Controles de efectos) y cada uno es un paso de deshacer.
@@ -129,9 +130,9 @@ Mira `plugins/_ejemplo_rescalador.py` y `pyedit/plugins.py`: un archivo `.py` en
 * **Reproductor nuevo en el monitor de Programa (servidor de fotogramas):** una sola superficie que pinta fotogramas compuestos por FFmpeg con la misma ruta que la exportación (lo que ves es lo que exportas: efectos, transiciones, movimiento y textos). Caché de fotogramas con presupuesto de memoria, fotograma más cercano mientras llega el exacto (sin destellos en negro), precarga por delante del cabezal al reproducir y reloj que espera a los primeros fotogramas. Se activa/desactiva en el menú ⚙ («Servidor de fotogramas»); si falla dos veces vuelve solo al reproductor clásico. El audio sigue saliendo del sistema de siempre.
 * **Página Importar rehecha** (completa, con tarjetas y recientes; ya no queda una pestaña bajo el reproductor) y **Barras y tono** generadas por el programa.
 
-## Novedades de la 1.02 (reglas tomadas de FilmCraft, reescritas a nuestra manera)
+## Novedades de la 1.02
 
-* **Línea de tiempo:** herramientas **Rolling (N)**, **Rate stretch (R)**, **Slip (Y)** y **Slide (U)**; los bordes de los clips se agarran con las reglas de alcance de FilmCraft (recorte, rolling entre dos clips, rate stretch con Ctrl); ripple de **marcadores** (opcional) y marcadores de **rango**, **capítulo** y con etiqueta de color; clic en un marcador de la regla = ir a él.
+* **Línea de tiempo:** herramientas **Rolling (N)**, **Rate stretch (R)**, **Slip (Y)** y **Slide (U)**; los bordes de los clips se agarran según dónde haces clic (recorte, rolling entre dos clips, rate stretch con Ctrl); ripple de **marcadores** (opcional) y marcadores de **rango**, **capítulo** y con etiqueta de color; clic en un marcador de la regla = ir a él.
 * **Monitor de Programa:** el **timecode es un campo** (clic, escribe `1000` = 00:00:10:00, `1.00` = 1 s, `+15` / `-1.00` = relativo; arrastrarlo avanza fotogramas); menú ⚙ con **márgenes seguros**, **reproducir en bucle** lo marcado con I y O y **resolución de reproducción** (1, 1/2, 1/4, 1/8); los fotogramas exactos ya calculados se guardan y no se vuelven a calcular.
 * **Exportar rehecho en tres columnas:** Destinos y **cola de exportación** (agregar varios trabajos, subir/bajar, cancelar, reintentar, iniciar/detener, quitar terminados) · ajustes en **secciones plegables** (Archivo de medios, Mejora de video) · vista previa con el rango. Los motores (reescalado, mejora, NVENC, .cat) son los de siempre.
 * **Secuencias:** el primer clip fija la resolución y los fps como **un solo paso de deshacer**; nuevo **Secuencia ▸ Ajustar la secuencia al medio seleccionado** y, en el panel Proyecto, *Nueva secuencia a partir del clip*.
@@ -140,7 +141,7 @@ Mira `plugins/_ejemplo_rescalador.py` y `pyedit/plugins.py`: un archivo `.py` en
 
 * **Ventana rehecha:** paneles acoplables que se cierran, se redimensionan por cualquier borde y se arrastran como pestañas; páginas al centro, **Exportar** arriba a la derecha; nueve espacios de trabajo que se guardan y restablecen (`docs/PANELES.md`).
 * **Panel Texto** con subtítulos .srt y .vtt (importar/exportar). El SRT ya no cuelga de Archivo.
-* **Intercambio con otros editores:** exportar EDL (CMX 3600), OpenTimelineIO y Final Cut XML; importar EDL/OTIO como secuencia; marcadores a CSV.
+* **Intercambio con otros editores:** exportar EDL (CMX 3600), OpenTimelineIO y XML de línea de tiempo; importar EDL/OTIO como secuencia; marcadores a CSV.
 * **Edición:** Cerrar hueco / cerrar todos, Velocidad/duración con ripple (Ctrl+R), Fotograma congelado, botón Solo por pista, etiquetas de color, Guardar una copia, Revertir.
 
 ## Novedades de la 1.0
@@ -155,3 +156,10 @@ Mira `plugins/_ejemplo_rescalador.py` y `pyedit/plugins.py`: un archivo `.py` en
 Tracking (Fase 5) · Alt+arrastrar para duplicar · gráfica de velocidad y manijas Bézier ·
 menús Ajustar/Calidad del monitor de Programa · herramientas pluma y rectángulo · fundido de audio dentro de las transiciones (hoy usan fotogramas congelados
 como margen) · **motor de render final** (GPU de punta a punta, caché de render, previsualización en tiempo real).
+
+## Licencia
+
+Cat Cinema Studio Pro es **software libre** bajo la [GNU General Public License v3 o posterior](LICENSE), la misma familia
+de licencias que usa Blender. Puedes usarlo gratis para lo que quieras (también para trabajos comerciales), estudiar el
+código, cambiarlo y compartirlo. Si compartes una versión cambiada, tiene que seguir siendo libre y con su código.
+Se ofrece sin ninguna garantía.

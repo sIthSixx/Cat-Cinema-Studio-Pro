@@ -1,5 +1,5 @@
 """
-Panel Proyecto (Qt), como el de Premiere Pro.
+Panel Proyecto (Qt).
 
   Proyecto   los medios importados organizados en CONTENEDORES (bins). Cada contenedor se abre en su propia pestaña
              (doble clic). Se arrastran medios a la línea de tiempo, y entre contenedores. Búsqueda y vista de lista o iconos.

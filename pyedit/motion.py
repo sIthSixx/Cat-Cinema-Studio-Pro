@@ -6,7 +6,7 @@ Cada propiedad vive en `clip.motion[propiedad] = {"v": valor_base, "k": [[t, val
 * `t` es tiempo LOCAL del clip en segundos de la línea de tiempo (0 = primer fotograma del clip, ya con la
   velocidad aplicada). Los keyframes quedan ligados al medio, no a la secuencia: al recortar el borde izquierdo
   se desplazan, al mover el clip no cambian, y al cortar con la cuchilla cada parte conserva la misma curva.
-* Con keyframes la propiedad está «animada» (el cronómetro de Premiere encendido) y `v` ya no se usa.
+* Con keyframes la propiedad está «animada» (el cronómetro encendido) y `v` ya no se usa.
 * La interpolación de un keyframe describe el tramo que sigue a ese keyframe:
     linear       recta
     hold         mantiene el valor hasta el siguiente keyframe
@@ -61,7 +61,7 @@ PROPS: Dict[str, PropSpec] = {p.name: p for p in (
     PropSpec("volume", "Volumen", 1.0, 0.0, 4.0, "", ("audio",)),
 )}
 
-# Cómo se agrupan en el panel (como «Movimiento», «Opacidad» y «Volumen» de Premiere).
+# Cómo se agrupan en el panel («Movimiento», «Opacidad» y «Volumen»).
 GROUPS = (
     ("Movimiento", ("pos", "scale", "scale_w", "rotation", "anchor")),
     ("Opacidad", ("opacity",)),
@@ -227,7 +227,7 @@ def add_key(clip, prop: str, t: float, value: Optional[float] = None, interp: Op
         keep = interp or e["k"][i][2]
         e["k"][i] = [e["k"][i][0], val, keep]
     else:
-        # un keyframe nuevo hereda la interpolación del anterior (como Premiere) o la lineal
+        # un keyframe nuevo hereda la interpolación del anterior o la lineal
         prev = [k for k in e["k"] if k[0] < t]
         inherit = max(prev, key=lambda k: k[0])[2] if prev else DEFAULT_INTERP
         e["k"].append([round(float(t), 4), val, interp or inherit])
@@ -260,7 +260,7 @@ def _set_base(clip, prop: str, value: float) -> None:
 
 
 def toggle_animation(clip, prop: str, on: bool, t: float) -> None:
-    """El cronómetro de Premiere: encender crea un keyframe con el valor actual; apagar borra TODOS los keyframes
+    """El cronómetro: encender crea un keyframe con el valor actual; apagar borra TODOS los keyframes
     de la propiedad y deja el valor que tenía en t."""
     if on:
         if not is_animated(clip, prop):

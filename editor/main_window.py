@@ -1,7 +1,7 @@
 """
 Ventana principal de Cat Cinema Studio Pro (Qt).
 
-Disposición de Edición, como Premiere Pro: arriba ORIGEN (con Controles de efectos y Mezclador en pestañas) | PROGRAMA |
+Disposición de Edición: arriba ORIGEN (con Controles de efectos y Mezclador en pestañas) | PROGRAMA |
 PROPIEDADES; abajo PROYECTO | HERRAMIENTAS | SECUENCIA | MEDIDORES. Los paneles son del sistema propio de `dock_host`:
 se cierran, se arrastran a otro grupo o a un borde y se redimensionan por cualquier divisor.
 Barra superior (páginas al centro, Exportar a la derecha), menús, atajos, guardado y exportación.
@@ -187,7 +187,7 @@ class MainWindow(QMainWindow):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
         lay.addWidget(self.header)
-        # La página «Importar» ocupa toda la ventana (como la de FilmCraft); las demás son el área de paneles.
+        # La página «Importar» ocupa toda la ventana; las demás son el área de paneles.
         self.import_page = ImportPage()
         self.import_page.card_clicked.connect(self._import_card)
         self.import_page.recent_clicked.connect(self._import_recent)
@@ -343,7 +343,7 @@ class MainWindow(QMainWindow):
         self.host.toggle_panel(key)
 
     def maximize_panel(self) -> None:
-        """` (como en Premiere): maximiza el panel bajo el cursor o vuelve a la disposición anterior."""
+        """`: maximiza el panel bajo el cursor o vuelve a la disposición anterior."""
         if self.host.is_maximized():
             self.host.toggle_maximize("")
             return
@@ -368,7 +368,7 @@ class MainWindow(QMainWindow):
         return act
 
     def _build_menus(self) -> None:
-        """Menús y atajos: los mismos que Premiere Pro (los que tienen equivalente aquí)."""
+        """Menús y atajos (los de siempre en los editores de video)."""
         self._shortcut_actions = {}
         self._shortcut_defaults = {}
         bar = self.menuBar()
@@ -395,7 +395,7 @@ class MainWindow(QMainWindow):
         sub.addSeparator()
         self._act(sub, "Lista de edición EDL (CMX 3600)…", lambda: self.export_interchange("edl"))
         self._act(sub, "OpenTimelineIO (.otio)…", lambda: self.export_interchange("otio"))
-        self._act(sub, "Final Cut Pro XML (.xml)…", lambda: self.export_interchange("xml"))
+        self._act(sub, "XML de línea de tiempo (.xml)…", lambda: self.export_interchange("xml"))
         sub.addSeparator()
         self._act(sub, "Subtítulos (.srt / .vtt)…", lambda: self.show_dock("text") or self.text_panel.export_srt())
         self._act(sub, "Marcadores (.csv)…", self.export_markers_csv)
@@ -921,7 +921,7 @@ class MainWindow(QMainWindow):
             w = w.parentWidget()
         return False
 
-    # ---- atajos que dependen del panel enfocado (como Premiere: I/O marcan en Origen o en la Secuencia) ----
+    # ---- atajos que dependen del panel enfocado (I/O marcan en Origen o en la Secuencia) ----
 
     def _src(self) -> bool:
         return self._focus_in(self.source)
@@ -1294,7 +1294,7 @@ class MainWindow(QMainWindow):
         self._say(f"Secuencia: {width}×{height} a {fps:g} fps.")
 
     def match_sequence_to_media(self, path: str = "") -> None:
-        """Como «Nueva secuencia a partir del clip» de FilmCraft: copia resolución y fps del medio elegido."""
+        """«Nueva secuencia a partir del clip»: copia resolución y fps del medio elegido."""
         if not path:
             selected = self.project_panel.selected_paths()
             path = selected[0] if selected else (self.source.path or "")
@@ -1425,7 +1425,7 @@ class MainWindow(QMainWindow):
     def _insert_from_source(self, path: str, src_in: float, src_out, ripple: bool) -> None:
         ids = self._place(path, self.controller.playhead, src_in, src_out, ripple)
         ends = [c.end for c in (self.controller.project.clip(i) for i in ids) if c is not None]
-        if ends:                                          # como Premiere: el cabezal queda al final de lo insertado
+        if ends:                                          # el cabezal queda al final de lo insertado
             self.controller.set_playhead(max(ends))
 
     def _add_to_end(self, path: str) -> None:
@@ -1473,7 +1473,7 @@ class MainWindow(QMainWindow):
 
     _INTERCHANGE = {"edl": ("Exportar lista EDL", "Lista EDL (*.edl)", ".edl"),
                     "otio": ("Exportar OpenTimelineIO", "OpenTimelineIO (*.otio)", ".otio"),
-                    "xml": ("Exportar Final Cut Pro XML", "Final Cut Pro XML (*.xml)", ".xml")}
+                    "xml": ("Exportar XML de línea de tiempo", "XML de línea de tiempo (*.xml)", ".xml")}
 
     def export_interchange(self, fmt: str) -> None:
         from pyedit import interchange as ix

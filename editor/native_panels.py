@@ -1,5 +1,5 @@
 """
-Paneles nativos del estilo Premiere (Qt): Navegador de medios, Efectos, Marcadores, Historial e Información.
+Paneles nativos (Qt): Navegador de medios, Efectos, Marcadores, Historial e Información.
 La lógica de cada uno está en editor/panels_logic.py (sin Qt) y las operaciones en el Controller.
 """
 from __future__ import annotations

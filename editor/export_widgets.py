@@ -1,4 +1,4 @@
-"""Piezas de la pestaña Exportar: secciones plegables (como las de Premiere / FilmCraft)."""
+"""Piezas de la pestaña Exportar: secciones plegables."""
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
