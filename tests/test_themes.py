@@ -1,4 +1,5 @@
 """Temas: se conservan los de la v1 y el nuevo Black Cat Cinema (sin importar Qt)."""
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -32,9 +33,10 @@ class Themes(unittest.TestCase):
         self.assertNotEqual(pal["playhead"], pal["video"])                 # el cabezal destaca sobre los clips
 
     def test_check_mark_is_optional(self):
+        check = os.path.join("C:" + os.sep, "x", "check.svg")           # ruta del sistema: en Windows lleva «\»
         self.assertNotIn("url(", theme.build_stylesheet("Black Cat Cinema"))
-        self.assertIn("url(C:/x/check.svg)", theme.build_stylesheet("Black Cat Cinema", "C:" + chr(92) + "x" + chr(92) + "check.svg"))
-        css = theme.build_stylesheet("Black Cat Cinema", "C:" + chr(92) + "x" + chr(92) + "check.svg")
+        css = theme.build_stylesheet("Black Cat Cinema", check)
+        self.assertIn("url(C:/x/check.svg)", css)
         self.assertIn("url(C:/x/down.svg)", css)                         # flechas de desplegables y números
         self.assertIn("url(C:/x/up.svg)", css)
         self.assertEqual(set(theme.ui_svgs()), {"check.svg", "down.svg", "up.svg"})
