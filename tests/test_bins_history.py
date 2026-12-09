@@ -7,6 +7,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+A = os.path.abspath          # rutas esperadas tal como las guarda el proyecto (en Windows llevan la unidad)
+
 from editor.controller import Controller  # noqa: E402
 from pyedit import EditorError, Project  # noqa: E402
 from pyedit.project import TClip, build_render_command  # noqa: E402
@@ -22,8 +24,8 @@ class Bins(unittest.TestCase):
         b = self.c.new_bin("Día 1", a)
         self.c.move_media_to_bin(["/m/a.mp4"], b)
         p = self.c.project
-        self.assertEqual(p.media_in(b), ["/m/a.mp4"])
-        self.assertEqual(p.media_in(""), ["/m/b.mp4", "/m/c.mp3"])
+        self.assertEqual(p.media_in(b), [A("/m/a.mp4")])
+        self.assertEqual(p.media_in(""), [A("/m/b.mp4"), A("/m/c.mp3")])
         self.assertEqual([x["name"] for x in p.bin_ancestors(b)], ["Tomas", "Día 1"])
         self.assertEqual([x["id"] for x in p.bins_in("")], [a])
         self.c.move_media_to_bin(["/m/a.mp4"], "")
@@ -49,9 +51,9 @@ class Bins(unittest.TestCase):
         b = self.c.new_bin("B", a)
         self.c.move_media_to_bin(["/m/a.mp4"], b)
         self.c.delete_bin(b)
-        self.assertEqual(p.media_in(a), ["/m/a.mp4"])
+        self.assertEqual(p.media_in(a), [A("/m/a.mp4")])
         self.c.delete_bin(a)
-        self.assertEqual(p.media_in(""), ["/m/a.mp4", "/m/b.mp4", "/m/c.mp3"])
+        self.assertEqual(p.media_in(""), [A("/m/a.mp4"), A("/m/b.mp4"), A("/m/c.mp3")])
         self.assertEqual(p.bins, [])
 
     def test_bins_survive_undo_and_save(self):
@@ -60,20 +62,20 @@ class Bins(unittest.TestCase):
         self.c.project.clips.append(TClip("x", "video", 0, 0.0, "/m/a.mp4", 0, 2, 2))
         self.c.add_marker("m")
         self.c.undo()
-        self.assertEqual(self.c.project.media_in(a), ["/m/b.mp4"])           # el panel Proyecto no se deshace
+        self.assertEqual(self.c.project.media_in(a), [A("/m/b.mp4")])           # el panel Proyecto no se deshace
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "p.ccsp")
             self.c.save_project(path)
             again = Project.load(path)
-            self.assertEqual(again.media_in(a), ["/m/b.mp4"])
+            self.assertEqual(again.media_in(a), [A("/m/b.mp4")])
             self.assertEqual(again.bins[0]["name"], "Mi contenedor")
 
     def test_remove_media_forgets_bin_entry_and_add_to_bin(self):
         a = self.c.new_bin("A")
         self.c.add_media(["/m/z.mp4"], bin_id=a)
-        self.assertEqual(self.c.project.media_in(a), ["/m/z.mp4"])
+        self.assertEqual(self.c.project.media_in(a), [A("/m/z.mp4")])
         self.c.remove_media("/m/z.mp4")
-        self.assertNotIn("/m/z.mp4", self.c.project.media_bin)
+        self.assertNotIn(A("/m/z.mp4"), self.c.project.media_bin)
 
     def test_ensure_bin_is_idempotent(self):
         p = self.c.project

@@ -146,6 +146,45 @@ class RenderTest(unittest.TestCase):
         self.assertLess(max(frame_color(out, 3.05)[1]), 60)
         self.assertGreater(frame_color(out, 4.2)[1][2], 240)
 
+    def raw(self, p, in_out, stream="video"):
+        cmd, _ = build_render_command(p, "pipe:1", self.d, in_out=in_out, stream=stream)
+        r = subprocess.run(cmd, capture_output=True, cwd=self.d)
+        self.assertEqual(r.returncode, 0, r.stderr[-1200:])
+        import numpy as np
+        if stream == "audio":
+            return np.frombuffer(r.stdout, np.int16).reshape(-1, 2).astype(int)
+        return np.frombuffer(r.stdout, np.uint8).reshape(-1, H, W, 3).astype(int)
+
+    def test_a_range_that_starts_or_ends_inside_a_transition_looks_like_the_whole(self):
+        # el visor en pausa, la reproducción por trozos y exportar entre entrada y salida dibujan solo un tramo:
+        # si su borde cae dentro de la transición, no puede acortarla ni quitarla
+        lone = self.proj("dissolve", 1.0)
+        lone.clip("b").start = 3.0
+        cases = [(self.proj(k, 1.0), (1.6, 1.88, 2.12, 2.4)) for k in ("dissolve", "dip", "wipe_lr")]
+        cases.append((lone, (3.2, 3.6)))
+        for p, starts in cases:
+            full = self.raw(p, None)
+            for a in starts:
+                part = self.raw(p, (a, a + 0.2))
+                n = int(round(a * 25))
+                self.assertEqual(len(part), 5)
+                self.assertLess(abs(part - full[n:n + 5]).mean(), 2.0, (p.clip("b").trans_in, a))
+            head = self.raw(p, (0.0, starts[1]))                             # termina dentro de la transición
+            self.assertLess(abs(head - full[:len(head)]).mean(), 2.0, (p.clip("b").trans_in, "fin"))
+        self.assertEqual(tr.safe_range(lone.clips, 1.0, 1.5, 25), (1.0, 1.5))   # lejos de transiciones: igual
+
+    def test_the_sound_of_a_range_inside_a_transition_stays_in_place(self):
+        noise = os.path.join(self.d, "ruido.wav")
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "anoisesrc=d=4:seed=7:a=0.5",
+                        "-ac", "2", "-ar", "48000", noise], check=True)
+        p = self.proj("dissolve", 1.0)
+        p.clips.append(TClip(id="s", kind="audio", track=3, start=0, path=noise, src_in=0, src_out=4, src_len=4))
+        full = self.raw(p, None, "audio")
+        part = self.raw(p, (2.3, 2.8), "audio")
+        start = round(2.3 * 48000)
+        self.assertEqual(len(part), int(0.5 * 48000))
+        self.assertLess(abs(part - full[start:start + len(part)]).mean(), 50)   # mismo sonido en el mismo instante
+
     def test_transition_with_effects_and_motion(self):
         p = self.proj("wipe_tb", 1.0)
         p.fx_edit("b", "add", type="invert")

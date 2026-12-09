@@ -12,24 +12,26 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
+import time
 from typing import List, Optional, Sequence, Union
 
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QIcon, QKeySequence, QPixmap
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QIcon, QKeySequence
 from PySide6.QtGui import QCursor
-from PySide6.QtWidgets import (QApplication, QDialog, QStackedWidget, QFileDialog, QFrame, QInputDialog, QMainWindow, QMenu, QMessageBox,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QStackedWidget, QFileDialog, QFrame, QInputDialog, QMainWindow, QMessageBox,
                                QScrollArea, QVBoxLayout, QWidget)
 
-from pyedit import EditorError, catformat, hardware
-from pyedit.plugins import load_plugins
+from pyedit import EditorError, catai, hardware
 from pyedit.media import MediaCache
+from pyedit.kinds import FILE_BASED, PICTURE
 from pyedit.project import EPS, is_image
 from pyedit.proxy import PROXY_HEIGHTS, ProxyManager, proxyable
 
-from . import branding
+from . import autosave, branding
 from .controller import Controller
 from . import enhance_logic
-from .dialogs import (APP_TITLE, ExportDialog, SequenceDialog, SettingsDialog, show_about,
+from .dialogs import (APP_TITLE, ExportDialog, SequenceDialog, SettingsDialog, SpeedDialog, show_about,
                       show_media_info, show_shortcuts)
 from .export_logic import safe_filename, unique_path
 from .effect_controls import EffectControls
@@ -48,9 +50,10 @@ from .mixer_panel import MetersPanel, MixerPanel
 from .essential_panel import EssentialSoundPanel
 from .presets import PresetStore
 from . import fx_logic, preview_logic, shortcuts_logic
-from .studio_state import (MEDIA_EXTS, PROJECT_EXT, Settings, UserLists, app_data_dir, missing_media,
-                           target_track)
+from .studio_state import (MEDIA_EXTS, PROJECT_EXT, Settings, UserLists, app_data_dir, find_replacements,
+                           missing_media, target_track)
 from . import icons
+from . import theme as theme_mod
 from .theme import accent_colors, build_stylesheet
 from .timeline_widget import TimelinePanel
 from .tools_panel import ToolsPanel
@@ -61,11 +64,13 @@ Keys = Union[str, Sequence[str]]
 class MainWindow(QMainWindow):
     _preview_progress = Signal(float)
     _preview_done = Signal(object, str)
+    _proxy_hint = Signal(list)                 # videos pesados para este equipo (se miran en segundo plano al importar)
 
     def __init__(self, data_dir: Optional[str] = None, icon_path: Optional[str] = None):
         super().__init__()
         self.data_dir = data_dir or app_data_dir()
         self.settings = Settings(os.path.join(self.data_dir, "settings.json"))
+        theme_mod.set_active(str(self.settings.get("theme")))     # antes de crear los paneles: toman de aquí su acento
         self.lists = UserLists(self.data_dir)
         self.cache = MediaCache(os.path.join(self.data_dir, "cache"))
         self.proxies = ProxyManager(os.path.join(self.data_dir, "proxies"), int(self.settings.get("proxy_height", 540)),
@@ -80,7 +85,9 @@ class MainWindow(QMainWindow):
 
         hardware.start_detection()                      # busca GPU NVIDIA / NVENC en segundo plano
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        self.plugins = load_plugins([os.path.join(root, "plugins"), os.path.join(self.data_dir, "plugins")])
+        from .tools_host import ToolsHost
+        self.tools_host = ToolsHost(self, root)          # plugins + conexión para agentes de IA (menú Herramientas)
+        self.plugins = self.tools_host.plugins
         self.setAcceptDrops(True)
         if icon_path and os.path.exists(icon_path):
             self.setWindowIcon(QIcon(icon_path))
@@ -89,6 +96,16 @@ class MainWindow(QMainWindow):
         self.engine = PlaybackEngine(self.controller, self)
         self.source = SourceMonitor(self.settings, self.lists, cache=self.cache, theme=str(self.settings.get("theme")))
         self.program = ProgramMonitor(self.controller, self.engine, self.settings)
+        from .scratch_overlay import ScratchOverlay
+        catai.add_search_dir(os.path.join(self.data_dir, "catai"))     # modelos de Cat AI (si no van junto al programa)
+        self.scratch = ScratchOverlay(self.controller, self.program.stage,          # herramienta Scratching Cat
+                                      os.path.join(self.data_dir, "cache", "scratch"), self.program.transform)
+        from .track_overlay import TrackOverlay
+        self.tracker = TrackOverlay(self.controller, self.program.stage, self.program.transform)   # seguimiento
+        from .text_tool import TextToolOverlay
+        self.text_tool = TextToolOverlay(self.controller, self.program.stage, self.program.transform)   # Texto (T)
+        self.program.transform.on_double_click = self._text_double_click
+        self.program.transform.text_mover = self.text_tool               # agarrar un texto y moverlo con el ratón
         self.timeline = TimelinePanel(self.controller, self.cache, str(self.settings.get("theme")))
         self.timeline.canvas.follow_playhead = bool(self.settings.get("follow_playhead", True))
         self.timeline.set_snap(self.controller.snap_enabled)
@@ -124,10 +141,12 @@ class MainWindow(QMainWindow):
         self.color_panel = ColorPanel(self.controller, os.path.join(self.data_dir, "cache", "looks"))
         self.controls_panel = self._scrolling(self.effects, self.fx_controls)      # Controles de efectos
         self.props_panel = self._scrolling(self.inspector)                         # Propiedades
-        self.essential_panel = EssentialSoundPanel(self.controller)
+        self.essential = EssentialSoundPanel(self.controller)
+        self.essential_panel = self._scrolling(self.essential)                     # Sonido esencial (baja: desplaza)
         self.mixer_panel = MixerPanel(self.controller, self.cache)
         self.meters_panel = MetersPanel(self.controller, self.cache)
         self.text_panel = TextPanel(self.controller)
+        self.cliptools_panel = self._scrolling(self._build_clip_tools())          # Herramientas del clip
         self._preview_busy = False
         self.tools = ToolsPanel(self.controller, self._tools_snap, self.add_text)
         self.program.proxy_resolver = lambda path: self.proxies.resolve(path, self.use_proxies)
@@ -148,11 +167,55 @@ class MainWindow(QMainWindow):
         self._on_event("title")
         self._update_actions()
         self.statusBar().showMessage("Cat Cinema Studio Pro listo. Importa medios con Ctrl+I o arrástralos a la ventana.")
+        self.tools_host.start_agents_if_wanted()        # solo si la persona la dejó encendida
+        # copias automáticas: la marca de sesión dice si la vez anterior el programa se cerró mal
+        self._crashed_sessions = autosave.begin_session(self.data_dir)
+        self._autosave_blob = ""
+        self._autosave_timer = QTimer(self)
+        self._autosave_timer.timeout.connect(self.autosave_now)
+        self.apply_autosave_interval()
         logging.info("Cat Cinema Studio Pro iniciado.")
 
     # ======================================================================
     # Construcción
     # ======================================================================
+
+    def _build_clip_tools(self) -> QWidget:
+        """La pestaña «Herramientas del clip»: las acciones del menú Clip que más se usan, a un clic."""
+        from .clip_tools_panel import ClipToolsPanel, track_ai_box
+        self.track_ai_box = track_ai_box(True, lambda on: self.act_track_ai.setChecked(on))
+        actions = {"scratch": lambda: self.controller.set_tool("scratch"),
+                   "follow": lambda: self.tracker.start("follow"), "stabilize": self.stabilize,
+                   "track": self.track_object, "link": self.link_to_tracking,
+                   "reframe": lambda: self.auto_reframe(), "fill": self.fill_frame,
+                   "eyedropper": self.start_eyedropper, "color": lambda: self.host.open_panel("color"),
+                   "speed": self.speed_dialog, "freeze": self.freeze_frame, "subtitles": self.auto_subtitles,
+                   "easycap": self.easycap, "clear_fx": self.clear_clip_effects,
+                   "clear_trans": self.clear_transitions, "toggle": self.toggle_enable}
+        self.clip_tools = ClipToolsPanel(self.controller, self.fx_controls, actions, self.settings, self.track_ai_box)
+        return self.clip_tools
+
+    def track_object(self) -> None:
+        """Video seleccionado: se analiza el objeto y se guarda el seguimiento. Texto o clip: se pega al video de
+        debajo (y el seguimiento también queda guardado)."""
+        clip = self.controller.inspected_clip()
+        self.tracker.start("track" if clip is not None and clip.kind == "video" else "follow")
+
+    def link_to_tracking(self, ids, clip_id: str, track_id: str) -> None:
+        linked, skipped = self.tracker.link(ids, clip_id, track_id)
+        if linked:
+            extra = f" ({skipped} no coinciden en el tiempo con ese video)" if skipped else ""
+            self._say(f"{linked} clip(s) vinculado(s) al seguimiento: se mueven con el objeto{extra}.")
+        elif skipped:
+            self._say("Los clips seleccionados no coinciden en el tiempo con el video del seguimiento.")
+        else:
+            self._say("Selecciona uno o varios textos o clips para vincularlos al seguimiento.")
+
+    def stabilize(self) -> None:
+        """Estabilizar con los ajustes de la pestaña Herramientas (modo Fijo/Suave y recorte de bordes)."""
+        smooth = float(self.settings.get("stab_smooth", 0.0) or 0.0)
+        self.tracker.stab_smooth, self.tracker.stab_crop = smooth, bool(self.settings.get("stab_crop", True))
+        self.tracker.start("stabilize")
 
     @staticmethod
     def _scrolling(*widgets: QWidget) -> QScrollArea:
@@ -180,7 +243,7 @@ class MainWindow(QMainWindow):
                   "graphics": self.graphics_panel, "essential": self.essential_panel, "color": self.color_panel,
                   "text": self.text_panel, "timecode": self.timecode_panel, "metadata": self.metadata_panel,
                   "notes": self.notes_panel, "events": self.events_panel, "progress": self.progress_panel,
-                  "scopes": self.scopes_panel}
+                  "scopes": self.scopes_panel, "cliptools": self.cliptools_panel}
         self.host = DockHost(panels)
         central = QWidget()
         lay = QVBoxLayout(central)
@@ -199,6 +262,7 @@ class MainWindow(QMainWindow):
         self.header.page_selected.connect(self.set_workspace)
         self.header.export_clicked.connect(self.export_dialog)
         self.host.layout_changed.connect(self._layout_changed)
+        self._setup_updater()
 
     # ---- espacios de trabajo ---------------------------------------------------------------------------
 
@@ -207,6 +271,9 @@ class MainWindow(QMainWindow):
         return data if isinstance(data, dict) else {}
 
     def _auto_layouts(self) -> dict:
+        if self.settings.get("dock_version", 1) != dl.LAYOUT_VERSION:   # disposiciones de fábrica nuevas: estrenarlas
+            self.settings.set("dock_auto", {})
+            self.settings.set("dock_version", dl.LAYOUT_VERSION)
         data = self.settings.get("dock_auto", {})
         return data if isinstance(data, dict) else {}
 
@@ -247,7 +314,12 @@ class MainWindow(QMainWindow):
         self.host.set_tree(tree)
         self.header.set_page(name)
         self.settings.set("workspace", name)
-        self._say(f"Espacio de trabajo: {name}")
+        p = self.controller.project
+        if name == "Vertical" and p.width > p.height:
+            self._say("Espacio de trabajo: Vertical. La secuencia es horizontal: «Secuencia → Convertir en vertical "
+                      "9:16» la pasa a 1080×1920 y reencuadra los clips.")
+        else:
+            self._say(f"Espacio de trabajo: {name}")
 
     def set_page(self, name: str) -> None:
         """Compatibilidad: las páginas son espacios de trabajo."""
@@ -377,7 +449,7 @@ class MainWindow(QMainWindow):
         m = bar.addMenu("&Archivo")
         self._act(m, "Nuevo proyecto…", self.new_project, "Ctrl+Alt+N")
         self._act(m, "Abrir proyecto…", self.open_project_dialog, "Ctrl+O")
-        self._act(m, "Recuperar proyecto desde un video .cat…", self.recover_from_cat)
+        self._act(m, "Abrir una copia automática…", self.open_autosave_dialog)
         self.menu_recent_projects = m.addMenu("Abrir proyecto reciente")
         self.menu_recent_projects.aboutToShow.connect(self._fill_recent_projects)
         self.act_save = self._act(m, "Guardar", self.save_project, "Ctrl+S")
@@ -388,6 +460,7 @@ class MainWindow(QMainWindow):
         self._act(m, "Importar…", self.import_media_dialog, "Ctrl+I")
         self.menu_recent_media = m.addMenu("Importar medio reciente")
         self.menu_recent_media.aboutToShow.connect(self._fill_recent_media)
+        self._act(m, "Volver a enlazar medios que faltan…", self.relink_missing)
         m.addSeparator()
         sub = m.addMenu("Exportar")
         self._act(sub, "Medios (video)…", self.export_dialog, "Ctrl+M")
@@ -429,19 +502,51 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         self._act(m, "Enlazar / desenlazar video y audio", self.toggle_link, "Ctrl+L")
         self._act(m, "Activar / desactivar clip", self.toggle_enable, "Shift+E")
+        a_fill = self._act(m, "Rellenar el cuadro (sin bandas negras)", self.fill_frame)
+        self._act(m, "Reencuadre automático: seguir a las personas", lambda: self.auto_reframe())
+        sub = m.addMenu("Empujar")
+        self._act(sub, "Un fotograma a la izquierda", lambda: self.controller.nudge(-1), "Alt+Left")
+        self._act(sub, "Un fotograma a la derecha", lambda: self.controller.nudge(1), "Alt+Right")
+        self._act(sub, "Cinco fotogramas a la izquierda", lambda: self.controller.nudge(-5), "Alt+Shift+Left")
+        self._act(sub, "Cinco fotogramas a la derecha", lambda: self.controller.nudge(5), "Alt+Shift+Right")
         m.addSeparator()
-        self._act(m, "Añadir texto en el cabezal", self.add_text, "T")
+        self._act(m, "Añadir texto en el cabezal", self.add_text)
         m.addSeparator()
-        self._act(m, "Cat Color: corregir el color del clip…", lambda: self.set_page("Color"))
+        self._act(m, "Anidar…", self.timeline.canvas.nest_selection)
+        self._act(m, "Abrir la secuencia anidada", self.open_selected_nest)
+        self._act(m, "Desanidar (devolver a las pistas)", self.unnest_selected)
+        m.addSeparator()
+        a_color = self._act(m, "Cat Color: corregir el color del clip…", lambda: self.set_page("Color"))
         self._act(m, "Croma: quitar un color con el gotero", self.start_eyedropper)
-        self._act(m, "Quitar todos los efectos del clip", self.clear_clip_effects)
+        a_scratch = self._act(m, "Scratching Cat: recortar un sujeto con seguimiento", lambda: self.controller.set_tool("scratch"))
+        a_follow = self._act(m, "Seguir un objeto con este clip…", lambda: self.tracker.start("follow"), "Ctrl+Alt+T")
+        a_stab = self._act(m, "Estabilizar este clip…", self.stabilize)
+        self.act_track_ai = m.addAction("Seguimiento con Cat AI (más robusto, más lento)")
+        self.act_track_ai.setCheckable(True)
+        self.act_track_ai.setChecked(True)
+        self.act_track_ai.setToolTip("Cat AI vigila que el seguimiento no se salga del objeto (cambios de forma, "
+                                     "acercamientos, giros). Sin él, el seguimiento clásico es mucho más rápido.")
+        self.act_track_ai.toggled.connect(lambda on: setattr(self.tracker, "use_ai", on))
+        self.act_track_ai.toggled.connect(self.track_ai_box.setChecked)          # la misma casilla en las dos partes
+        a_clear = self._act(m, "Quitar todos los efectos del clip", self.clear_clip_effects)
         self._act(m, "Quitar las transiciones del clip", self.clear_transitions)
         m.addSeparator()
-        self._act(m, "Renombrar el clip…", self.rename_clip, "F2")
-        self._act(m, "Velocidad / duración…", self.speed_dialog, "Ctrl+R")
-        self._act(m, "Añadir fotograma congelado en el cabezal", self.freeze_frame, "Ctrl+Shift+F")
+        a_rename = self._act(m, "Renombrar el clip…", self.rename_clip, "F2")
+        a_speed = self._act(m, "Velocidad / duración…", self.speed_dialog, "Ctrl+R")
+        a_freeze = self._act(m, "Añadir fotograma congelado en el cabezal", self.freeze_frame, "Ctrl+Shift+F")
         m.addSeparator()
-        self._act(m, "Información del medio…", self.show_media_info, "Ctrl+Shift+I")
+        a_info = self._act(m, "Información del medio…", self.show_media_info, "Ctrl+Shift+I")
+        # las mismas acciones en el clic derecho sobre un clip (con sus atajos), como en cualquier editor; cada una
+        # solo aparece en los clips a los que se aplica (un texto no se estabiliza, un audio no tiene fotogramas…)
+        for act, kinds in ((a_speed, ("video", "audio")), (a_freeze, ("video",)), (a_fill, ("video", "image")),
+                           (a_color, PICTURE), (a_scratch, ("video",)), (a_follow, ("video", "image", "text")),
+                           (a_stab, ("video",))):
+            act.setProperty("clip_kinds", ",".join(kinds))
+        a_clip_info = QAction("Información del medio…", self)  # la del clip pulsado (no la del Origen)
+        a_clip_info.triggered.connect(lambda checked=False: self.show_media_info(prefer_clip=True))
+        a_clip_info.setProperty("clip_kinds", ",".join(FILE_BASED))
+        self.timeline.canvas.clip_actions = [a_rename, a_speed, a_freeze, None, a_fill, a_color, a_scratch, a_follow,
+                                             a_stab, a_clear, None, a_clip_info]
         m.addSeparator()
         self._act(m, "Crear proxies de los medios del proyecto", self.make_proxies)
         self.act_proxy = QAction("Usar proxies en el programa", self)
@@ -453,6 +558,8 @@ class MainWindow(QMainWindow):
         m = bar.addMenu("&Secuencia")
         self._act(m, "Configuración de la secuencia…", self.sequence_settings)
         self._act(m, "Ajustar la secuencia al medio seleccionado", self.match_sequence_to_media)
+        self._act(m, "Montaje automático con EasyCut…", self.easycut)
+        self._act(m, "Convertir en vertical 9:16 (Shorts, Reels, TikTok)", self.make_vertical)
         m.addSeparator()
         self._act(m, "Renderizar vista previa (Ctrl+Intro)", self.render_preview, ["Ctrl+Return", "Ctrl+Enter"])
         self.act_use_preview = QAction("Usar la vista previa renderizada", self)
@@ -460,6 +567,9 @@ class MainWindow(QMainWindow):
         self.act_use_preview.setChecked(True)
         self.act_use_preview.triggered.connect(lambda checked=False: self.set_use_preview(self.act_use_preview.isChecked()))
         m.addAction(self.act_use_preview)
+        m.addSeparator()
+        self._act(m, "Añadir capa de ajuste", self.timeline.canvas.add_adjustment_layer)
+        self._act(m, "Volver a la secuencia de fuera", self.timeline.close_nest)
         m.addSeparator()
         self._act(m, "Añadir pista de video", lambda: self.timeline.canvas.add_track("video"))
         self._act(m, "Añadir pista de audio", lambda: self.timeline.canvas.add_track("audio"))
@@ -492,6 +602,8 @@ class MainWindow(QMainWindow):
         self._act(sub, "Slide (mueve el clip entre sus vecinos)", lambda: c.set_tool("slide"), "U")
         self._act(sub, "Mano", lambda: c.set_tool("hand"), "H")
         self._act(sub, "Zoom", lambda: c.set_tool("zoom"), "Z")
+        self._act(sub, "Scratching Cat (rotoscopia con seguimiento)", lambda: c.set_tool("scratch"), "G")
+        self._act(sub, "Texto (dibuja el recuadro en el monitor de Programa)", lambda: c.set_tool("text"), "T")
         self._act(sub, "Imán (activar / desactivar)", self.toggle_snap, "S")
 
         m = bar.addMenu("&Marcadores")
@@ -529,7 +641,14 @@ class MainWindow(QMainWindow):
             self._act(sub, t["name"], lambda k=t["key"]: self.graphics_panel.add(k))
         m.addSeparator()
         self._act(m, "Importar subtítulos (.srt) como texto…", self.import_srt_dialog)
+        self._act(m, "Subtítulos automáticos con Cat AI…", self.auto_subtitles, "Ctrl+Shift+T")
+        self._act(m, "Animar con EasyCap (pop)…", self.easycap)
         self._act(m, "Mostrar el panel Plantillas de gráficos", lambda: self.show_dock("graphics"))
+
+        m = bar.addMenu("&Herramientas")
+        self.menu_tools = m
+        self._act(m, "Cat Clipper: los mejores momentos de un directo…", self.clipper)
+        self.tools_host.build_menu(m)
 
         m = bar.addMenu("&Ver")
         self._act(m, "Reproducir / pausar", self.toggle_play, "Space")
@@ -589,6 +708,7 @@ class MainWindow(QMainWindow):
         m = bar.addMenu("A&yuda")
         self._act(m, "Atajos de teclado", lambda: show_shortcuts(self), "F1")
         self._act(m, "Personalizar atajos…", self.customize_shortcuts)
+        self._act(m, "Buscar actualizaciones", lambda: self.check_updates(quiet=False))
         self._act(m, "Acerca de Cat Cinema Studio Pro", lambda: show_about(self))
 
     def _refresh_workspaces_menu(self) -> None:
@@ -623,6 +743,8 @@ class MainWindow(QMainWindow):
         menu.addAction("Guardar cambios en este espacio de trabajo").triggered.connect(lambda checked=False: self.save_workspace_changes())
         menu.addAction("Guardar como nuevo espacio de trabajo…").triggered.connect(lambda checked=False: self.save_workspace_as())
         menu.addAction("Editar espacios de trabajo…").triggered.connect(lambda checked=False: self.edit_workspaces())
+        menu.addSeparator()
+        menu.addAction("Devolver los paneles desacoplados").triggered.connect(lambda checked=False: self.host.dock_all())
 
     def _refresh_panels_menu(self) -> None:
         for key, act in self._panel_actions.items():
@@ -632,11 +754,12 @@ class MainWindow(QMainWindow):
         self.controller.subscribe(self._on_event)
         self.source.insert_requested.connect(self._insert_from_source)
         self.source.loaded.connect(self.lists.add_recent)
-        for signal in (self.source.status, self.program.status, self.timeline.status, self.project_panel.status,
+        self.source.loaded.connect(lambda path: self.host.set_title("source", f"Origen: {os.path.basename(path)}"))
+        for signal in (self.source.status, self.program.status, self.scratch.status, self.tracker.status, self.timeline.status, self.project_panel.status,
                        self.browser.status, self.fx_panel.status, self.graphics_panel.status, self.text_panel.status):
             signal.connect(self._say)
         # Proyecto
-        self.project_panel.open_in_source.connect(self._open_in_source)
+        self.project_panel.open_in_source.connect(lambda path, ms: self._open_in_source(path, ms, show=True))
         self.project_panel.match_sequence.connect(self.match_sequence_to_media)
         self.project_panel.add_to_end.connect(self._add_to_end)
         self.project_panel.import_requested.connect(lambda bin_id: self.import_media_dialog(bin_id))
@@ -644,7 +767,8 @@ class MainWindow(QMainWindow):
         self.project_panel.selection_changed.connect(self.info_panel.show_media)
         self.project_panel.selection_changed.connect(self.metadata_panel.show_media)
         # Navegador de medios
-        self.browser.open_in_source.connect(lambda path: self._open_in_source(path))
+        self.browser.open_in_source.connect(lambda path: self._open_in_source(path, show=True))
+        self.timeline.canvas.installEventFilter(self)            # clic en la secuencia: vuelve el Programa
         self.browser.import_paths.connect(lambda paths: self.import_paths(paths, self.project_panel.current_bin()))
         # Efectos
         self.fx_panel.apply_requested.connect(self.apply_from_panel)
@@ -660,6 +784,7 @@ class MainWindow(QMainWindow):
         self.program.proxy_toggled.connect(self.set_use_proxies)
         self._preview_progress.connect(self._on_preview_progress)
         self._preview_done.connect(self._on_preview_done)
+        self._proxy_hint.connect(self._offer_proxies)
 
     # ---- atajos personalizables ---------------------------------------------------------
 
@@ -766,10 +891,11 @@ class MainWindow(QMainWindow):
 
     def start_eyedropper(self) -> None:
         clip = self.controller.inspected_clip()
-        if clip is None or clip.kind not in ("video", "image"):
+        if clip is None or clip.kind not in ("video", "image", "nest"):
             self._say("Selecciona un clip de video o imagen para quitarle un color.")
             return
-        self._eyedropper_for(clip.id, "")
+        entry = fx_logic.find_entry(clip, type_="chroma_key")     # si ya tiene croma, el gotero cambia su color
+        self._eyedropper_for(clip.id, entry["id"] if entry is not None else "")
 
     def _eyedropper_toggled(self, on: bool, clip_id: str) -> None:
         if on and clip_id:
@@ -828,11 +954,11 @@ class MainWindow(QMainWindow):
             return None
 
     def _on_event(self, event: str) -> None:
-        if event in ("title", "project"):
+        if event in ("title", "project", "sequence"):
             self.setWindowTitle(f"{self.controller.title()} — {APP_TITLE}")
-            name = self.controller.project.name
+            name = self.controller.sequence_path()[0]                # el proyecto, aunque estés dentro de una anidada
             self.host.set_title("project", f"Proyecto: {name}")
-            self.host.set_title("timeline", f"Secuencia: {name}")
+            self.host.set_title("timeline", "Secuencia: " + " › ".join(self.controller.sequence_path()))
             self.header.set_project_name(name)
             if self.act_ripple_markers.isChecked() != self.controller.project.ripple_markers:
                 self.act_ripple_markers.setChecked(self.controller.project.ripple_markers)
@@ -854,21 +980,43 @@ class MainWindow(QMainWindow):
 
     def _apply_theme(self) -> None:
         theme = str(self.settings.get("theme"))
+        theme_mod.set_active(theme)
         app = QApplication.instance()
         if app is not None:
-            app.setStyleSheet(build_stylesheet(theme))
+            app.setStyleSheet(build_stylesheet(theme, self._check_mark()))
         self.timeline.canvas.set_theme(theme)
         if getattr(self.source, "strip", None) is not None:
             self.source.strip.set_theme(theme)
         colors = accent_colors(theme)
         icons.set_theme_colors(colors["accent"], colors["on_accent"])
-        self.header.set_brand(f"Cat Cinema Studio <span style='color:{colors['accent']}'>Pro</span>")
+        from . import scrub_field
+        from .theme import palette
+        scrub_field.set_colors(palette(theme))
+        self.header.set_brand(f"Cat Cinema Studio <span style='color:{colors['accent_hi']}'>Pro</span>")
         self.host.accent_color(colors["accent"])
+        from . import param_widgets
+        param_widgets.set_accent(colors["accent"])
+
+    def _check_mark(self) -> str:
+        """La marca ✓ de las casillas, como archivo (las hojas de estilo de Qt solo leen imágenes de archivo)."""
+        path = os.path.join(self.data_dir, "cache", "ui", "check.svg")
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            for name, svg in theme_mod.ui_svgs().items():
+                target = os.path.join(os.path.dirname(path), name)
+                if not os.path.exists(target):
+                    with open(target, "w", encoding="utf-8") as fh:
+                        fh.write(svg)
+        except OSError:
+            return ""
+        return path
 
     def _apply_settings(self) -> None:
         self._apply_theme()
         enhance_logic.apply_weight_folders(self.settings, self.data_dir)
         self.timeline.canvas.follow_playhead = bool(self.settings.get("follow_playhead", True))
+        if hasattr(self, "_autosave_timer"):
+            self.apply_autosave_interval()
         self.source.set_volume(self.settings.volume())
         self.program.set_master_volume(self.settings.volume())
         height = int(self.settings.get("proxy_height", 540))
@@ -894,17 +1042,134 @@ class MainWindow(QMainWindow):
         self.settings.set("workspace", self.workspace)
         self.settings.set("snap", bool(self.controller.snap_enabled))
 
+    # ======================================================================
+    # Actualizaciones: aviso en la barra superior (junto a Exportar), nunca una ventana emergente
+    # ======================================================================
+
+    def _setup_updater(self) -> None:
+        from . import updater
+        self._upd_info: Optional[dict] = None
+        self._upd_file: Optional[str] = None
+        self._upd_quiet = True
+        self._upd = updater.UpdateChecker(branding.VERSION, self)
+        self._upd.available.connect(self._update_found)
+        self._upd.up_to_date.connect(self._update_none)
+        self._upd.failed.connect(self._update_failed)
+        self._upd_dl = updater.UpdateDownloader(self)
+        self._upd_dl.progress.connect(self._update_progress)
+        self._upd_dl.finished.connect(self._update_downloaded)
+        self._upd_dl.failed.connect(self._update_download_failed)
+        self.header.update_clicked.connect(self._update_clicked)
+        updater.clean_downloads(os.path.join(self.data_dir, "updates"), branding.VERSION)   # los ya instalados
+        if updater.can_auto_check() and bool(self.settings.get("check_updates", True)):
+            QTimer.singleShot(6000, lambda: self.check_updates(quiet=True))     # sin estorbar el arranque
+        QTimer.singleShot(2500, self._requirements_notice)
+
+    def _requirements_notice(self) -> None:
+        """Si el equipo está por debajo de lo recomendado (menos de 8 GB o sin gráfica dedicada) se avisa UNA vez, sin
+        bloquear nada: el programa funciona igual."""
+        from pyedit import budget
+        notes = budget.requirement_notes(budget.installed_ram_mb(), hardware.has_dedicated_gpu())
+        for note in notes:
+            logging.warning("Requisitos: %s", note)
+        if not notes or bool(self.settings.get("requirements_notice_off", False)):
+            return
+        box = QMessageBox(QMessageBox.Icon.Information, APP_TITLE,
+                          "Tu equipo está por debajo de lo recomendado para editar con fluidez.", parent=self)
+        box.setInformativeText("\n\n".join(notes))
+        box.setCheckBox(QCheckBox("No volver a avisar"))
+        box.setStandardButtons(QMessageBox.StandardButton.Ok)
+        box.finished.connect(lambda _r, b=box: b.checkBox().isChecked()
+                             and self.settings.set("requirements_notice_off", True))
+        box.open()                                       # sin esperar: no detiene el arranque
+
+    def check_updates(self, quiet: bool = False) -> None:
+        if self._upd_info is not None:
+            self._say(f"Ya hay una versión nueva lista: {self._upd_info['version']} (botón junto a Exportar).")
+            return
+        self._upd_quiet = quiet
+        if not quiet:
+            self._say("Buscando actualizaciones…")
+        self._upd.check()
+
+    def _update_none(self, _tag: str) -> None:
+        if not self._upd_quiet:
+            self._say(f"Ya tienes la última versión ({branding.VERSION}).")
+
+    def _update_failed(self, message: str) -> None:
+        logging.info("No pude buscar actualizaciones: %s", message)
+        if not self._upd_quiet:
+            self._say("No pude buscar actualizaciones (¿sin conexión?). Vuelve a intentarlo más tarde.")
+
+    def _update_found(self, info: dict) -> None:
+        from . import updater
+        self._upd_info = info
+        auto = info.get("installer") is not None and updater.install_dir() is not None
+        tip = ("Hay una versión nueva. Pulsa para descargarla; luego se instala sola y el programa se vuelve a abrir."
+               if auto else "Hay una versión nueva. Pulsa para abrir la página de descarga.")
+        self.header.set_update(f"Actualizar a {info['version']}", tip)
+        self._say(f"Hay una versión nueva de Cat Cinema Studio Pro: {info['version']}.")
+
+    def _update_clicked(self) -> None:
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        from . import updater
+        info = self._upd_info
+        if info is None or self._upd_dl.running:
+            return
+        if self._upd_file:
+            self._install_update()
+            return
+        if info.get("installer") is None or updater.install_dir() is None:
+            QDesktopServices.openUrl(QUrl(info.get("page") or updater.RELEASES_PAGE))     # portable: la página de descarga
+            return
+        self.header.set_update("Descargando…", "Descargando la versión nueva", enabled=False)
+        self._upd_dl.start(info["installer"], os.path.join(self.data_dir, "updates"))
+
+    def _update_progress(self, received: int, total: int) -> None:
+        if total > 0:
+            self.header.set_update(f"Descargando… {int(100 * received / total)} %", "Descargando la versión nueva", enabled=False)
+
+    def _update_downloaded(self, path: str) -> None:
+        self._upd_file = path
+        self.header.set_update("Reiniciar y actualizar", "La versión nueva está descargada y verificada. "
+                               "Pulsa para instalarla: el programa se cierra y se vuelve a abrir solo.")
+        self._say("Actualización descargada. Pulsa «Reiniciar y actualizar» cuando quieras.")
+
+    def _update_download_failed(self, message: str) -> None:
+        logging.warning("Falló la descarga de la actualización: %s", message)
+        version = self._upd_info["version"] if self._upd_info else ""
+        self.header.set_update(f"Actualizar a {version}", f"Falló la descarga ({message}). Pulsa para intentarlo otra vez.")
+        self._say("No se pudo descargar la actualización. Pulsa el botón para intentarlo otra vez.")
+
+    def _install_update(self) -> None:
+        from . import updater
+        if not self._maybe_save():
+            return
+        try:
+            updater.launch_installer(self._upd_file, updater.install_dir())
+        except OSError as exc:
+            self._say(f"No se abrió el instalador ({exc}).")
+            return
+        self.controller.dirty = False                 # ya se preguntó si guardar
+        self.close()
+
     def closeEvent(self, event) -> None:
         if not self._maybe_save():
             event.ignore()
             return
         self.engine.pause()
+        self.host.dock_all()                                  # los desacoplados vuelven y se guardan en su sitio
+        self._remember_layout()
         self._save_window()
         self.settings.save()
         self.lists.save()
+        self.tools_host.shutdown()
         self.proxies.shutdown()
         self.program.shutdown()
         self.source.shutdown()
+        self._autosave_timer.stop()
+        autosave.end_session(self.data_dir)                   # cierre normal: no hay nada que recuperar
         logging.info("Cat Cinema Studio Pro cerrado.")
         event.accept()
 
@@ -1094,6 +1359,54 @@ class MainWindow(QMainWindow):
         self._say(f"Creando proxies de {queued} videos en segundo plano…" if queued
                   else "Todos los videos ya tienen proxy.")
 
+    def _check_heavy_videos(self, paths) -> None:
+        """Al importar: si un video es pesado para ESTE equipo (4K, 60 fps, H.265… según el presupuesto) y los proxies
+        están apagados, se ofrece crearlos una vez por sesión. Se mira en segundo plano: importar no se frena."""
+        if self.use_proxies or getattr(self, "_proxy_hint_done", False):
+            return
+        videos = [p for p in paths if proxyable(p)]
+        if not videos:
+            return
+        from pyedit import budget
+        from pyedit.core import probe
+        b = budget.current()
+        if b.tier == budget.STRONG:
+            return
+
+        def work() -> None:
+            heavy = []
+            for path in videos[:20]:
+                try:
+                    info = probe(path)
+                except Exception:                          # noqa: BLE001 - un archivo raro no impide importar
+                    continue
+                if info.has_video and budget.wants_proxies(b, info.width, info.height, info.fps, info.vcodec):
+                    heavy.append((os.path.basename(path), info.width, info.height, info.fps, info.vcodec))
+            if heavy:
+                self._proxy_hint.emit(heavy)
+
+        threading.Thread(target=work, daemon=True, name="videos-pesados").start()
+
+    def _offer_proxies(self, heavy: list) -> None:
+        if self.use_proxies or getattr(self, "_proxy_hint_done", False):
+            return
+        self._proxy_hint_done = True
+        from pyedit import budget
+        from .props_logic import _codec
+        name, w, h, fps, codec = heavy[0]
+        what = f"«{name}» ({w}×{h}, {fps:.3g} fps{', ' + _codec(codec) if codec else ''})"
+        more = f" y {len(heavy) - 1} video(s) más" if len(heavy) > 1 else ""
+        box = QMessageBox(QMessageBox.Icon.Question, APP_TITLE,
+                          f"{what}{more} es pesado para este equipo ({budget.current().summary()}).\n\n"
+                          "¿Crear proxies? Son copias ligeras solo para la vista previa: editar va fluido y la "
+                          "exportación sigue usando los originales.", parent=self)
+        yes = box.addButton("Crear proxies", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("Ahora no", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(yes)
+        box.finished.connect(lambda _r: self.set_use_proxies(True) if box.clickedButton() is yes else None)
+        box.open()                                         # no bloquea: se puede seguir trabajando
+        self._proxy_box = box
+
     def set_use_proxies(self, on: bool) -> None:
         on = bool(on)
         self.use_proxies = on
@@ -1140,6 +1453,14 @@ class MainWindow(QMainWindow):
 
     def select_all(self) -> None:
         self.controller.select([c.id for c in self.controller.project.clips])
+
+    def _text_double_click(self, pos) -> bool:
+        """Doble clic en un texto del monitor de Programa: se escribe ahí mismo."""
+        hit = self.text_tool.text_at(pos)
+        if hit is None:
+            return False
+        self.text_tool.edit(hit.id)
+        return True
 
     def add_text(self) -> None:
         self.controller.add_text()
@@ -1188,28 +1509,6 @@ class MainWindow(QMainWindow):
         if path:
             self.open_project(path)
 
-    def recover_from_cat(self) -> None:
-        """Abre el proyecto que un video .cat lleva incrustado (se guarda al lado como «…_recuperado.ccsp»)."""
-        if not self._maybe_save():
-            return
-        path, _ = QFileDialog.getOpenFileName(self, "Elegir un video .cat", self._project_dir(), "Video CAT (*.cat)")
-        if not path:
-            return
-        info = catformat.read_info(path)
-        if not info:
-            QMessageBox.warning(self, APP_TITLE, "Ese archivo no es un video .cat de Cat Cinema Studio Pro.")
-            return
-        if not info["has_project"]:
-            QMessageBox.information(self, APP_TITLE, "Este .cat se exportó sin el proyecto incrustado, así que no hay "
-                                                     "secuencia que recuperar.")
-            return
-        dest = unique_path(os.path.join(os.path.dirname(path), safe_filename(os.path.splitext(os.path.basename(path))[0])
-                                        + "_recuperado" + PROJECT_EXT))
-        if catformat.extract_project(path, dest):
-            self.open_project(dest)
-        else:
-            QMessageBox.warning(self, APP_TITLE, "No se pudo sacar el proyecto del archivo .cat.")
-
     def open_project(self, path: str) -> bool:
         self.engine.pause()
         try:
@@ -1218,13 +1517,128 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, APP_TITLE, str(exc))
             return False
         self.lists.add_recent_project(path)
-        missing = missing_media(self.controller.project)
-        if missing:
-            shown = "\n".join(os.path.basename(p) for p in missing[:8])
-            more = f"\n… y {len(missing) - 8} más" if len(missing) > 8 else ""
-            QMessageBox.warning(self, APP_TITLE,
-                                f"Faltan {len(missing)} archivos de medios (movidos o borrados):\n\n{shown}{more}")
         self._say(f"Proyecto abierto: {path}")
+        self.check_missing_media()
+        return True
+
+    # ---- medios que faltan: volver a enlazarlos ---------------------------
+
+    def check_missing_media(self) -> None:
+        """Al abrir: si faltan archivos, lo dice y ofrece buscarlos en otra carpeta."""
+        missing = missing_media(self.controller.project)
+        if not missing:
+            return
+        shown = "\n".join(os.path.basename(p) for p in missing[:8])
+        more = f"\n… y {len(missing) - 8} más" if len(missing) > 8 else ""
+        box = QMessageBox(QMessageBox.Icon.Warning, APP_TITLE,
+                          f"Faltan {len(missing)} archivos de medios (movidos, renombrados o borrados):\n\n{shown}{more}",
+                          parent=self)
+        box.setInformativeText("Si los moviste, búscalos en su carpeta nueva y el proyecto los vuelve a usar.")
+        find = box.addButton("Buscar en una carpeta…", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("Más tarde", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() is find:
+            self.relink_missing(ask_first=False)
+
+    def relink_missing(self, ask_first: bool = True) -> int:
+        """Archivo → Volver a enlazar medios que faltan…: busca en una carpeta (y sus subcarpetas) los archivos
+        con el mismo nombre. Devuelve cuántos volvió a enlazar."""
+        missing = missing_media(self.controller.project)
+        if not missing:
+            if ask_first:
+                QMessageBox.information(self, APP_TITLE, "No falta ningún archivo: todos los medios están en su sitio.")
+            return 0
+        folder = QFileDialog.getExistingDirectory(self, "¿Dónde están ahora los medios?", self._project_dir())
+        if not folder:
+            return 0
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            mapping = find_replacements(missing, folder)
+        finally:
+            QApplication.restoreOverrideCursor()
+        done = self.controller.relink_media(mapping)
+        left = missing_media(self.controller.project)
+        if done:
+            self.source.set_queue(self.controller.project.media)
+        text = f"Se volvieron a enlazar {done} de {len(missing)} archivos."
+        if left:
+            text += "\n\nSiguen faltando:\n" + "\n".join(os.path.basename(p) for p in left[:8]) + \
+                    (f"\n… y {len(left) - 8} más" if len(left) > 8 else "")
+        QMessageBox.information(self, APP_TITLE, text)
+        self._say(text.split("\n")[0])
+        return done
+
+    # ---- copias automáticas y recuperación -----------------------------
+
+    def apply_autosave_interval(self) -> None:
+        try:
+            minutes = float(self.settings.get("autosave_minutes", autosave.DEFAULT_MINUTES))
+        except (TypeError, ValueError):
+            minutes = autosave.DEFAULT_MINUTES
+        if minutes > 0:
+            self._autosave_timer.start(int(minutes * 60_000))
+        else:
+            self._autosave_timer.stop()
+
+    def autosave_now(self) -> Optional[str]:
+        """Guarda una copia automática si hay cambios desde la última (un JSON pequeño: no carga el equipo)."""
+        c = self.controller
+        if not c.dirty:
+            return None
+        blob = c.snapshot()
+        if blob == self._autosave_blob:
+            return None
+        try:
+            path = autosave.snapshot(self.data_dir, c.root_project(), c.path)
+        except (OSError, ValueError, TypeError) as exc:
+            logging.error("No pude guardar la copia automática: %s", exc)
+            return None
+        self._autosave_blob = blob
+        logging.info("Copia automática: %s", path)
+        self.statusBar().showMessage(f"Copia automática guardada ({time.strftime('%H:%M')}).", 4000)
+        return path
+
+    def offer_recovery(self) -> bool:
+        """Al arrancar: si la sesión anterior terminó mal y dejó una copia, ofrece recuperarla."""
+        sessions, self._crashed_sessions = self._crashed_sessions, []
+        if not sessions:
+            return False
+        info = sessions[0]
+        box = QMessageBox(QMessageBox.Icon.Question, APP_TITLE,
+                          f"Cat Cinema Studio Pro no se cerró bien la última vez.\n\nHay una copia automática de "
+                          f"«{info.get('nombre', 'tu proyecto')}» ({autosave.clock(info.get('hora', time.time()))}). "
+                          "¿Quieres recuperarla?", parent=self)
+        box.setInformativeText("Las copias automáticas también están en Archivo → Abrir una copia automática…")
+        rec = box.addButton("Recuperar", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("Ahora no", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        return box.clickedButton() is rec and self.open_autosave(info["copia"])
+
+    def open_autosave_dialog(self) -> None:
+        if not self._maybe_save():
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "Abrir una copia automática", autosave.folder(self.data_dir),
+                                              f"Copias automáticas (*{PROJECT_EXT})")
+        if path:
+            self.open_autosave(path)
+
+    def open_autosave(self, path: str) -> bool:
+        """Abre una copia automática como el proyecto del que salió: Guardar escribe en el original."""
+        info = autosave.info_for(path)
+        self.engine.pause()
+        try:
+            self.controller.open_project(path)
+        except EditorError as exc:
+            QMessageBox.warning(self, APP_TITLE, str(exc))
+            return False
+        c = self.controller
+        original = info.get("original") or None
+        c.path = original if original and os.path.isdir(os.path.dirname(original)) else None
+        c.dirty = True                                        # hasta que se guarde, sigue siendo una recuperación
+        c.notify("title")
+        when = autosave.clock(info.get("hora", os.path.getmtime(path)))
+        self._say(f"Proyecto recuperado de la copia automática ({when}). Guárdalo con Ctrl+S.")
+        self.check_missing_media()
         return True
 
     def save_project(self) -> bool:
@@ -1336,7 +1750,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Archivo no encontrado", f"El archivo ya no existe:\n{path}")
             return
         self.controller.add_media([path])
-        self._open_in_source(path)
+        self._open_in_source(path, show=True)
 
     # ======================================================================
     # Medios
@@ -1388,6 +1802,8 @@ class MainWindow(QMainWindow):
             self.lists.add_recent(path)
         if media and self.source.path is None:
             self._open_in_source(media[0])
+        if added:
+            self._check_heavy_videos(added)
         if media:
             self._say(f"Se importaron {len(added)} archivos." if added else "Esos archivos ya estaban en el proyecto.")
             if added and self.page == "Importar":                 # soltar archivos en la página Importar te lleva a editar
@@ -1405,9 +1821,20 @@ class MainWindow(QMainWindow):
         if media:
             self.import_paths([os.path.abspath(a) for a in media])
 
-    def _open_in_source(self, path: str, seek_ms=None) -> None:
+    def _open_in_source(self, path: str, seek_ms=None, show: bool = False) -> None:
+        """Carga el medio en Origen. `show` (doble clic en un medio): si Origen no se ve, se abre junto al Programa."""
         self.source.set_queue(self.controller.project.media)
         self.source.load(path, seek_ms)
+        if show and self.host is not None and not dl.visible_panel(self.host.tree(), "source"):
+            self.host.open_panel("source")
+
+    def eventFilter(self, obj, event) -> bool:
+        """Al pulsar en la secuencia con el Programa tapado por otra pestaña (Origen), el Programa vuelve al frente."""
+        if (event.type() == QEvent.Type.MouseButtonPress and self.host is not None
+                and obj is self.timeline.canvas and not dl.visible_panel(self.host.tree(), "program")
+                and dl.contains(self.host.tree(), "program")):
+            self.host.open_panel("program")
+        return super().eventFilter(obj, event)
 
     def _place(self, path: str, start: float, src_in: float = 0.0, src_out: Optional[float] = None,
                ripple: bool = False) -> List[str]:
@@ -1431,6 +1858,96 @@ class MainWindow(QMainWindow):
     def _add_to_end(self, path: str) -> None:
         self._place(path, self.controller.project.duration)
 
+    def auto_subtitles(self) -> None:
+        from . import subtitles_dialog
+        msg = subtitles_dialog.run(self.controller, self)
+        if msg:
+            self._say(msg)
+
+    def fill_frame(self) -> None:
+        n = self.controller.fill_frame()
+        self._say(f"{n} clip(s) llenan ahora el cuadro. Encuádralos moviéndolos en el Programa." if n else
+                  "Selecciona clips de video o imagen (sin escala animada) para rellenar el cuadro.")
+
+    def make_vertical(self) -> None:
+        p = self.controller.project
+        if p.height > p.width:
+            self._say("La secuencia ya es vertical.")
+            return
+        n = self.controller.make_vertical()
+        self.program.act_zones.setChecked(True)
+        from pyedit import reframe
+        if reframe.available() and self.controller.reframe_jobs([c.id for c in p.clips]):
+            self.auto_reframe([c.id for c in p.clips], "Secuencia vertical 1080×1920. ")
+            return
+        self._say(f"Secuencia vertical 1080×1920: {n} clip(s) reencuadrados al centro. Las zonas rojas del "
+                  "Programa son lo que tapan las apps; muévelos para encuadrar.")
+
+    def auto_reframe(self, ids=None, prefix: str = "") -> None:
+        """Los clips de video que sobresalen del cuadro siguen a las personas (caras con Cat AI). En segundo plano;
+        se aplica en un solo deshacer."""
+        import threading
+        from PySide6.QtWidgets import QProgressDialog
+        from pyedit import reframe
+        from .command_api import run_reframe
+        if not reframe.available():
+            QMessageBox.information(self, "Reencuadre automático",
+                                    "Falta el detector de caras de Cat AI (carpeta catai/face).")
+            return
+        ids = list(ids) if ids is not None else sorted(self.controller.selection)
+        if not ids or not self.controller.reframe_jobs(ids):
+            self._say("Nada que reencuadrar: elige clips de video más anchos que el cuadro (por ejemplo, un "
+                      "horizontal en una secuencia vertical).")
+            return
+        dlg = QProgressDialog("Buscando a las personas…", "", 0, 1000, self)
+        dlg.setWindowTitle("Reencuadre automático")
+        dlg.setCancelButton(None)
+        dlg.setMinimumDuration(400)
+        dlg.setWindowModality(Qt.WindowModality.WindowModal)
+        api = self.tools_host.commands
+        post = self.tools_host.runner.post
+
+        def progress(f, text):
+            post(lambda: (dlg.setValue(int(f * 1000)), dlg.setLabelText(text)))
+            return True
+
+        def done(result):
+            dlg.close()
+            if isinstance(result, Exception):
+                QMessageBox.warning(self, "Reencuadre automático", str(result))
+                return
+            self._say(f"{prefix}{result['reframed']} clip(s) siguen a las personas ({result['shots']} encuadres). "
+                      "Ctrl+Z los deja centrados.")
+
+        def work():
+            try:
+                result = run_reframe(api, ids, progress, str(self.settings.get("reframe_pace", "normal")))
+            except Exception as exc:                     # noqa: BLE001 - se muestra a la persona
+                result = exc
+            post(lambda: done(result))
+
+        threading.Thread(target=work, daemon=True, name="reencuadre").start()
+
+    def easycap(self) -> None:
+        from . import easy_dialogs
+        msg = easy_dialogs.run_easycap(self.controller, self)
+        if msg:
+            self._say(msg)
+
+    def clipper(self) -> None:
+        from .clipper_dialog import run_clipper
+        from pyedit.project import is_image
+        paths = [p for p in self.project_panel.selected_paths() if not is_image(p)]
+        msg = run_clipper(self, paths[0] if paths else "")
+        if msg:
+            self._say(msg)
+
+    def easycut(self) -> None:
+        from . import easy_dialogs
+        msg = easy_dialogs.run_easycut(self.controller, self.project_panel.selected_paths(), self)
+        if msg:
+            self._say(msg)
+
     def import_srt_dialog(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Importar subtítulos", "", "Subtítulos (*.srt *.vtt)")
         if not path:
@@ -1442,8 +1959,11 @@ class MainWindow(QMainWindow):
             return
         self._say(f"Se añadieron {count} subtítulos como clips de texto en la pista V3.")
 
-    def show_media_info(self) -> None:
-        path = self.source.path
+    def show_media_info(self, prefer_clip: bool = False) -> None:
+        """Información del archivo: el del Origen, el seleccionado en Proyecto o el del clip. Desde el clic derecho
+        sobre un clip (`prefer_clip`), la del clip pulsado."""
+        clip = self.controller.inspected_clip() if prefer_clip else None
+        path = clip.path if clip is not None and clip.path else self.source.path
         if not path:
             selected = self.project_panel.selected_paths()
             path = selected[0] if selected else None
@@ -1551,6 +2071,23 @@ class MainWindow(QMainWindow):
             return
         self._say(f"Se guardaron {len(project.markers)} marcadores.")
 
+    def _selected_nest(self):
+        clip = self.controller.inspected_clip()
+        if clip is None or clip.kind not in ("nest", "nest_audio"):
+            QMessageBox.information(self, APP_TITLE, "Selecciona un clip anidado.")
+            return None
+        return clip
+
+    def open_selected_nest(self) -> None:
+        clip = self._selected_nest()
+        if clip is not None:
+            self.timeline.canvas.open_nest(clip.id)
+
+    def unnest_selected(self) -> None:
+        clip = self._selected_nest()
+        if clip is not None:
+            self.timeline.canvas.unnest(clip.id)
+
     def rename_clip(self) -> None:
         clip = self.controller.inspected_clip()
         if clip is None:
@@ -1579,14 +2116,13 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, APP_TITLE, "Selecciona un clip de video o audio.")
             return
         clip = clips[0]
-        percent, ok = QInputDialog.getDouble(self, "Velocidad / duración", "Velocidad (%) — 100 = normal, 200 = el doble:",
-                                             clip.speed * 100.0, 10.0, 1600.0, 1)
-        if not ok:
+        groups = {frozenset(self.controller.project.expand_linked([c.id])) for c in clips}
+        dialog = SpeedDialog(self, clip.src_out - clip.src_in, clip.speed, self.controller.project.fps, len(groups))
+        if dialog.exec() != QDialog.DialogCode.Accepted:
             return
-        ripple = QMessageBox.question(self, "Velocidad / duración", "¿Mover los clips siguientes (ripple) para que no queden "
-                                      "huecos ni se pisen?") == QMessageBox.StandardButton.Yes
-        self.controller.set_speed(clip.id, percent / 100.0, ripple)
-        self._say(f"Velocidad {percent:.0f}% (duración {self.controller.project.clip(clip.id).duration:.2f} s).")
+        speed = dialog.speed()
+        self.controller.set_speeds([c.id for c in clips], speed, dialog.ripple.isChecked())
+        self._say(f"Velocidad {speed * 100:.0f} % (duración {self.controller.project.clip(clip.id).duration:.2f} s).")
 
     def open_settings(self) -> None:
         dialog = SettingsDialog(self.settings, self)

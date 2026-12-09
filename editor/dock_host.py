@@ -15,11 +15,13 @@ from __future__ import annotations
 from typing import Dict, List, Optional, Tuple
 
 from PySide6.QtCore import QMimeData, QPoint, QRect, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QDrag, QPainter, QPen
+from PySide6.QtGui import QColor, QDrag, QIcon, QPainter, QPen
 from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QMenu, QSplitter, QStackedWidget, QTabBar,
                                QToolButton, QVBoxLayout, QWidget)
 
 from . import dock_logic as dl
+from .icons import icon as ui_icon
+from .theme import current as theme_current
 
 MIME = "application/x-cat-panel"
 
@@ -192,18 +194,35 @@ class DockGroup(QFrame):
         lay.addWidget(self.stack, 1)
         self.overlay = DropOverlay(self)
 
+        self._labels: List[str] = []
+        self._crowded = False
         for key in self.keys:
-            widget = host.panel_widget(key)
-            self.stack.addWidget(widget)                     # QStackedWidget muestra solo la página actual
-            i = self.tabbar.addTab(host.panel_title(key))
+            self.stack.addWidget(host.panel_widget(key))          # QStackedWidget muestra solo la página actual
+            label = dl.tab_label(key, host.panel_title(key), len(self.keys) == 1)
+            self._labels.append(label)
+            i = self.tabbar.addTab(label)
             self.tabbar.setTabToolTip(i, host.panel_title(key))
-            self._add_close_button(i, key)
         self.tabbar.setCurrentIndex(max(0, min(active, len(self.keys) - 1)))
         self.stack.setCurrentIndex(self.tabbar.currentIndex())
+        self._sync_close_buttons()
         self.tabbar.currentChanged.connect(self._current_changed)
         self.tabbar.tabBarDoubleClicked.connect(lambda i: self.host.toggle_maximize(self.keys[i]) if 0 <= i < len(self.keys) else None)
 
     # ---- pestañas -----------------------------------------------------------------------------
+
+    def _sync_close_buttons(self) -> None:
+        """La ✕ solo en la pestaña a la vista: las demás no gastan ancho y se leen enteras."""
+        cur = self.tabbar.currentIndex()
+        for i, key in enumerate(self.keys):
+            has = self.tabbar.tabButton(i, QTabBar.ButtonPosition.RightSide) is not None
+            if self._crowded:                            # muchas pestañas: se cierra desde el menú ≡
+                cur = -1
+            if i == cur and not has:
+                self._add_close_button(i, key)
+            elif i != cur and has:
+                old = self.tabbar.tabButton(i, QTabBar.ButtonPosition.RightSide)
+                self.tabbar.setTabButton(i, QTabBar.ButtonPosition.RightSide, None)
+                old.deleteLater()
 
     def _add_close_button(self, index: int, key: str) -> None:
         btn = QToolButton()
@@ -221,12 +240,48 @@ class DockGroup(QFrame):
     def set_title(self, key: str, text: str) -> None:
         if key in self.keys:
             i = self.keys.index(key)
-            self.tabbar.setTabText(i, text)
+            self._labels[i] = dl.tab_label(key, text, len(self.keys) == 1)
             self.tabbar.setTabToolTip(i, text)
+            self._fit_tabs()
+
+    TAB_PAD = 22                       # relleno + margen + borde de una pestaña con nombre (theme.py, DockTabBar)
+
+    def _fit_tabs(self) -> None:
+        """Si los nombres no caben enteros, las pestañas que no se ven quedan solo con su icono (el nombre, en el
+        tooltip) y la que se ve lleva icono y nombre: nada se corta con «…»."""
+        if self.tabbar.count() != len(self.keys) or len(self._labels) != len(self.keys):
+            return                                       # todavía construyéndose
+        if len(self.keys) < 2:
+            if self.keys:
+                self.tabbar.setTabText(0, self._labels[0])
+            return
+        fm = self.tabbar.fontMetrics()
+        room = self.header.width() - self.btn_menu.sizeHint().width() - 8
+        need = sum(fm.horizontalAdvance(t) + self.TAB_PAD for t in self._labels) + 24     # + la ✕ de la actual
+        crowded = need > room
+        cur = self.tabbar.currentIndex()
+        for i, key in enumerate(self.keys):
+            show_text = not crowded or i == cur
+            text = self._labels[i] if show_text else ""
+            if self.tabbar.tabText(i) != text:
+                self.tabbar.setTabText(i, text)
+            want_icon = crowded
+            if want_icon != (not self.tabbar.tabIcon(i).isNull()):
+                self.tabbar.setTabIcon(i, ui_icon(dl.PANEL_ICONS.get(key, "more"), 16) if want_icon else QIcon())
+        if crowded != self._crowded:
+            self._crowded = crowded
+            self.tabbar.setProperty("crowded", crowded)        # pestañas de solo icono: menos relleno (theme.py)
+            self.tabbar.setElideMode(Qt.TextElideMode.ElideNone if crowded else Qt.TextElideMode.ElideRight)
+            self.tabbar.style().unpolish(self.tabbar)
+            self.tabbar.style().polish(self.tabbar)
+            self._sync_close_buttons()
 
     def _current_changed(self, index: int) -> None:
         if 0 <= index < self.stack.count():
             self.stack.setCurrentIndex(index)
+            self._sync_close_buttons()
+            self._fit_tabs()
+            self.updateGeometry()                            # otro panel, otro mínimo
             self.host.group_activated(self)
 
     # ---- menú ≡ ---------------------------------------------------------------------------------
@@ -244,6 +299,8 @@ class DockGroup(QFrame):
         self.menu.addSeparator()
         label = "Restaurar el tamaño del panel" if self.host.is_maximized() else f"Maximizar «{title}»  (`)"
         self.menu.addAction(label).triggered.connect(lambda checked=False: self.host.toggle_maximize(key))
+        self.menu.addAction(f"Desacoplar «{title}» en una ventana").triggered.connect(
+            lambda checked=False: self.host.float_panel(key))
 
     # ---- arrastrar ---------------------------------------------------------------------------------
 
@@ -258,13 +315,20 @@ class DockGroup(QFrame):
         drag.setPixmap(self.tabbar.grab(self.tabbar.tabRect(index)))
         self.host.begin_drag()
         try:
-            drag.exec(Qt.DropAction.MoveAction)
+            result = drag.exec(Qt.DropAction.MoveAction)
         finally:
             self.host.end_drag()
+        if result == Qt.DropAction.IgnoreAction:          # soltada fuera de la ventana: el panel sale a su propia ventana
+            from PySide6.QtGui import QCursor
+            pos = QCursor.pos()
+            main = self.host.window()
+            if main is None or not main.frameGeometry().contains(pos):
+                self.host.float_panel(key, pos - QPoint(40, 16))
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self._place_overlay()
+        self._fit_tabs()
 
     def _place_overlay(self) -> None:
         top = 0 if self.compact else self.header.height()
@@ -279,11 +343,51 @@ class DockGroup(QFrame):
     def hide_overlay(self) -> None:
         self.overlay.hide()
 
+    # Un panel nunca reclama más (la ventana tiene que caber en 1280×720). De alto, lo justo para que ningún panel se
+    # pise y la línea de tiempo se pueda agrandar mucho: los visores ceden imagen y el Origen esconde su tira.
+    MIN_CAP = QSize(460, 210)
+
     def minimumSizeHint(self) -> QSize:
-        return QSize(40, 28)
+        """Lo mínimo que necesita el panel visible: los divisores no lo aplastan por debajo y nada se pisa."""
+        page = self.stack.currentWidget()
+        if self.compact or page is None:                 # columnas finas: se recortan, nunca empujan
+            return QSize(40, 28)
+        need = page.minimumSizeHint().expandedTo(page.minimumSize())     # el mínimo explícito también cuenta
+        head = self.header.sizeHint().height() if not self.compact else 0
+        return QSize(max(40, min(need.width(), self.MIN_CAP.width())),
+                     max(28, min(need.height() + head, self.MIN_CAP.height())))
 
     def sizeHint(self) -> QSize:
         return QSize(200, 120)
+
+
+class FloatWindow(QWidget):
+    """Un panel desacoplado en su propia ventana (para llevarlo, por ejemplo, a una segunda pantalla).
+    Cerrarla lo devuelve a su sitio. Los atajos de teclado de la ventana principal siguen funcionando aquí."""
+
+    def __init__(self, host: "DockHost", key: str):
+        super().__init__(None, Qt.WindowType.Window)
+        self.host = host
+        self.key = key
+        self.setObjectName("FloatWindow")
+        self.setWindowTitle(f"{host.panel_title(key)} — Cat Cinema Studio Pro")
+        main = host.window()
+        if main is not None and main is not self:
+            self.setWindowIcon(main.windowIcon())
+            self.setStyleSheet(main.styleSheet())
+            from PySide6.QtGui import QAction
+            for act in main.findChildren(QAction):                 # Espacio, J/K/L, Ctrl+Z… también desde aquí
+                if not act.shortcut().isEmpty():
+                    self.addAction(act)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(host.panel_widget(key))
+        host.panel_widget(key).show()
+
+    def closeEvent(self, event) -> None:
+        if self.host.is_floating(self.key):
+            self.host.dock(self.key)
+        super().closeEvent(event)
 
 
 class DockHost(QWidget):
@@ -294,7 +398,7 @@ class DockHost(QWidget):
 
     def __init__(self, panels: Dict[str, QWidget], titles: Optional[Dict[str, str]] = None, parent=None):
         super().__init__(parent)
-        self.accent = "#f5c400"
+        self.accent = theme_current()["accent"]
         self._panels = dict(panels)
         self._titles = dict(titles or {})
         self._tree: Optional[dict] = None
@@ -304,6 +408,8 @@ class DockHost(QWidget):
         self._groups: List[DockGroup] = []
         self._sizes_dirty = False
         self._focused: Optional[DockGroup] = None
+        self._floating: Dict[str, FloatWindow] = {}     # paneles desacoplados en su propia ventana
+        self._before_float: Dict[str, Tuple[Optional[dict], Optional[dict]]] = {}   # (antes, después) de desacoplar
         self._empty = QLabel("No hay paneles abiertos.\nUsa Ventana ▸ Espacios de trabajo ▸ Restablecer.")
         self._empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._empty.setObjectName("Hint")
@@ -341,7 +447,58 @@ class DockHost(QWidget):
         return copy.deepcopy(t)
 
     def is_open(self, key: str) -> bool:
-        return dl.contains(self._full(), key)
+        return key in self._floating or dl.contains(self._full(), key)
+
+    # ---- desacoplar ---------------------------------------------------------------------------------
+
+    def is_floating(self, key: str) -> bool:
+        return key in self._floating
+
+    def floating(self) -> List[str]:
+        return list(self._floating)
+
+    def float_panel(self, key: str, pos: Optional[QPoint] = None) -> None:
+        """Saca el panel a su propia ventana. Su sitio queda libre; al cerrar esa ventana vuelve."""
+        if key not in self._panels or key in self._floating:
+            return
+        full = self._full()
+        size = self._panels[key].size()
+        after = dl.close(full, key) if dl.contains(full, key) else full
+        self._before_float[key] = (full, after)
+        win = FloatWindow(self, key)
+        self._floating[key] = win
+        self._restore = None
+        self._show(after)
+        win.resize(max(480, size.width()), max(320, size.height()))
+        if pos is not None:
+            win.move(pos)
+        win.show()
+        win.raise_()
+        self.panels_changed.emit()
+        self._changed()
+
+    def dock(self, key: str) -> None:
+        """Devuelve a la disposición un panel desacoplado: a su sitio exacto si nada cambió mientras tanto."""
+        win = self._floating.pop(key, None)
+        if win is None:
+            return
+        widget = self._panels[key]
+        widget.setParent(None)
+        before, after = self._before_float.pop(key, (None, None))
+        full = self._full()
+        if before is not None and full == after and not any(k in self._floating for k in dl.panels(before)):
+            self._restore = None
+            self._show(before)
+            self.panels_changed.emit()
+            self._changed()
+        else:
+            self.open_panel(key)
+        win.hide()
+        win.deleteLater()
+
+    def dock_all(self) -> None:
+        for key in list(self._floating):
+            self.dock(key)
 
     def is_visible_panel(self, key: str) -> bool:
         return dl.visible_panel(self._tree, key)
@@ -375,10 +532,15 @@ class DockHost(QWidget):
         return result
 
     def _show(self, tree: Optional[dict]) -> None:
-        """Construye los divisores y los grupos de `tree` (los paneles se reutilizan)."""
+        """Construye los divisores y los grupos de `tree` (los paneles se reutilizan). Un panel desacoplado se queda
+        en su ventana aunque la disposición nueva lo traiga."""
+        for key in self._floating:
+            if tree is not None and dl.contains(tree, key):
+                tree = dl.close(tree, key)
         self._tree = tree
-        for w in self._panels.values():
-            w.setParent(None)
+        for key, w in self._panels.items():
+            if key not in self._floating:
+                w.setParent(None)
         old = self._root
         if old is not None:
             self._lay.removeWidget(old)
@@ -470,6 +632,11 @@ class DockHost(QWidget):
         """Abre el panel (si estaba cerrado) y lo trae al frente."""
         if key not in self._panels:
             return
+        if key in self._floating:                        # desacoplado: traer su ventana al frente
+            self._floating[key].show()
+            self._floating[key].raise_()
+            self._floating[key].activateWindow()
+            return
         full = self._full()
         if self.is_maximized() and dl.contains(full, key):
             self._apply(dl.activate(full, key), emit_panels=False)
@@ -488,6 +655,9 @@ class DockHost(QWidget):
         self._changed()
 
     def close_panel(self, key: str) -> None:
+        if key in self._floating:                        # cerrar uno desacoplado = devolverlo a su sitio
+            self.dock(key)
+            return
         if not self.is_open(key):
             return
         self._apply(dl.close(self._full(), key))

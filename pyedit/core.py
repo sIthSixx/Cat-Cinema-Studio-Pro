@@ -56,6 +56,10 @@ class MediaInfo:
     fps: float
     has_video: bool
     has_audio: bool
+    vcodec: str = ""            # h264, hevc… (para mostrar el formato en Propiedades)
+    acodec: str = ""            # aac, mp3, pcm_s16le…
+    sample_rate: int = 0
+    channels: int = 0
 
 
 def _parse_rate(rate: str) -> float:
@@ -81,7 +85,7 @@ def _rotation(stream: dict) -> int:
 
 
 def probe(path: Union[str, os.PathLike]) -> MediaInfo:
-    """Lee duracion, resolucion, fps y si hay audio (usa ffprobe)."""
+    """Lee duración, resolución, fps y si hay audio (usa ffprobe)."""
     path = os.fspath(path)
     if not os.path.isfile(path):
         raise EditorError(f"No existe el archivo: {path}")
@@ -110,7 +114,13 @@ def probe(path: Union[str, os.PathLike]) -> MediaInfo:
         if _rotation(video) in (90, 270):
             width, height = height, width
         fps = _parse_rate(video.get("avg_frame_rate") or video.get("r_frame_rate") or "")
-    return MediaInfo(path, duration, width, height, fps, video is not None, audio is not None)
+    try:
+        rate = int((audio or {}).get("sample_rate") or 0)
+    except (TypeError, ValueError):
+        rate = 0
+    return MediaInfo(path, duration, width, height, fps, video is not None, audio is not None,
+                     vcodec=str((video or {}).get("codec_name") or ""), acodec=str((audio or {}).get("codec_name") or ""),
+                     sample_rate=rate, channels=int((audio or {}).get("channels") or 0))
 
 
 _FONT_CANDIDATES = [
@@ -222,7 +232,7 @@ class Text:
 
 @dataclass
 class Music:
-    """Pista de musica de fondo que se mezcla con el audio de los clips."""
+    """Pista de música de fondo que se mezcla con el audio de los clips."""
     path: str
     volume: float = 0.25
     loop: bool = True                # repetir si la cancion es mas corta que el video
@@ -305,7 +315,7 @@ class Timeline:
             music = Music(**fix(music)) if music else None
             return cls(clips=clips, texts=texts, music=music, **data)
         except TypeError as exc:
-            raise EditorError(f"Proyecto invalido: {exc}") from exc
+            raise EditorError(f"Proyecto inválido: {exc}") from exc
 
     def save(self, path: str) -> None:
         with open(path, "w", encoding="utf-8") as fh:
@@ -332,7 +342,7 @@ class Timeline:
             end = info.duration if clip.end is None else min(clip.end, info.duration)
             if end <= start:
                 raise EditorError(
-                    f"Clip {i} ({clip.path}): rango invalido "
+                    f"Clip {i} ({clip.path}): rango inválido "
                     f"(inicio={start:.2f}s, fin={end:.2f}s, el archivo dura {info.duration:.2f}s).")
             plan.append((clip, info, start, end, (end - start) / clip.speed))
 
@@ -358,7 +368,7 @@ class Timeline:
         W -= W % 2
         H -= H % 2
         if W <= 0 or H <= 0:
-            raise EditorError("Resolucion invalida.")
+            raise EditorError("Resolución inválida.")
         fps = _fps_expr(self.fps or first.fps or 30.0)
         d = float(self.crossfade)
 
@@ -432,7 +442,8 @@ class Timeline:
         # 3) Textos (tiempos absolutos de la linea de tiempo final)
         for j, text in enumerate(self.texts):
             fname = f"text{j}.txt"   # en workdir; FFmpeg corre con cwd=workdir
-            with open(os.path.join(workdir, fname), "w", encoding="utf-8") as fh:
+            # newline="\n": con \r\n FFmpeg dibuja una línea vacía de más entre cada línea
+            with open(os.path.join(workdir, fname), "w", encoding="utf-8", newline="\n") as fh:
                 fh.write(text.text)
             x, y = text.xy()
             opts = []
@@ -456,7 +467,7 @@ class Timeline:
         if self.music:
             music = self.music
             if not probe(music.path).has_audio:
-                raise EditorError(f"La musica ({music.path}) no tiene audio.")
+                raise EditorError(f"La música ({music.path}) no tiene audio.")
             if music.loop:
                 cmd += ["-stream_loop", "-1"]
             cmd += ["-i", os.path.abspath(music.path)]
@@ -490,7 +501,7 @@ class Timeline:
 
     def render(self, output: Union[str, os.PathLike],
                on_progress: Optional[Callable[[float], None]] = None) -> str:
-        """Renderiza el video. on_progress recibe un numero de 0.0 a 1.0."""
+        """Renderiza el video. on_progress recibe un número de 0.0 a 1.0."""
         out = os.path.abspath(os.fspath(output))
         os.makedirs(os.path.dirname(out), exist_ok=True)
 

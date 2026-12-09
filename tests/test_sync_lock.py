@@ -6,7 +6,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from editor.controller import Controller  # noqa: E402
-from editor.timeline_logic import HEADER_W, TimelineView  # noqa: E402
+from editor.timeline_logic import HEADER_W, TimelineView, track_buttons  # noqa: E402
 from pyedit.project import Project, TClip  # noqa: E402
 
 
@@ -139,14 +139,19 @@ class ControllerAndHeaderTest(unittest.TestCase):
         c = Controller()
         v = TimelineView(c)
         v.width, v.height = 1200, 400
-        rects = {b: v.button_rect(0, b) for b in ("target", "sync_lock", "solo", "enabled", "locked")}
-        xs = sorted(r[0] for r in rects.values())
-        self.assertTrue(all(b - a >= 22 for a, b in zip(xs, xs[1:])))
-        self.assertGreater(xs[0], 72)                                   # no pisan el nombre de la pista
-        self.assertLess(max(r[0] + r[2] for r in rects.values()), HEADER_W)
-        for name, (x, y, w, h) in rects.items():
-            hit = v.hit(x + 3, y + 3)
-            self.assertEqual((hit.kind, hit.button), ("button", name))
+        audio = next(i for i, t in enumerate(c.project.tracks) if t.kind == "audio")
+        for track in (0, audio):                                        # video (sin «S») y audio (con «S»)
+            names = track_buttons(c.project.tracks[track].kind)
+            rects = {b: v.button_rect(track, b) for b in names}
+            xs = sorted(r[0] for r in rects.values())
+            self.assertTrue(all(b - a >= 22 for a, b in zip(xs, xs[1:])))
+            self.assertGreaterEqual(xs[0], 56)                          # sitio para el nombre (se recorta con «…» si es largo)
+            self.assertLess(max(r[0] + r[2] for r in rects.values()), HEADER_W)
+            for name, (x, y, w, h) in rects.items():
+                hit = v.hit(x + 3, y + 3)
+                self.assertEqual((hit.kind, hit.button), ("button", name))
+        self.assertNotIn("solo", track_buttons("video"))
+        self.assertIn("solo", track_buttons("audio"))
 
     def test_pressing_the_button_toggles_the_flag(self):
         c = Controller()

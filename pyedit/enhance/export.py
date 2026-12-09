@@ -14,13 +14,15 @@ import os
 import tempfile
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
-from ..catformat import container_args, is_cat_path
+from .. import formats
 from ..core import EditorError, probe
 from ..project import Project, RenderCancelled, render_project
 from . import models, system
 from .config import TEST_SECONDS, EnhanceSettings, plan_for
 from .gpu import GpuMonitor
 from .pipeline import color_info, run_pipeline
+
+ENHANCE_EXTS = (".mp4", ".mov", ".mkv")           # la etapa 2 copia el audio AAC del intermedio
 
 STAGE1_SHARE = 0.15                        # la etapa 1 ocupa el primer 15 % de la barra de progreso
 INTERMEDIATE_ARGS = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "12", "-pix_fmt", "yuv420p"]
@@ -32,7 +34,7 @@ def check_environment(settings: EnhanceSettings) -> None:
     if not env["classic_ok"]:
         raise EditorError("Para la mejora hacen falta numpy y OpenCV:\n" + "\n".join(env["messages"]))
     if settings.engine == "ai" and not env["ai_ok"]:
-        raise EditorError("El motor de IA no está disponible en este equipo:\n" + "\n".join(env["messages"]) +
+        raise EditorError("La IA de la mejora (Cat AI) no está disponible:\n" + "\n".join(env["messages"]) +
                           "\n\nPuedes usar el motor «Clásico» (sin IA), que no necesita GPU.")
 
 
@@ -61,9 +63,10 @@ def render_enhanced(project: Project, output: str, settings: EnhanceSettings,
                                   "-crf", str(options.get("crf", 20)), "-pix_fmt", "yuv420p"])
     fallback: Optional[List[str]] = options.get("fallback_video_args")
     hwaccel = options.get("hwaccel_args") or []
-    embed = bool(options.get("embed_project"))
-    audio_bitrate = options.get("audio_bitrate", "192k")
+    audio_bitrate = options.get("audio_bitrate") or "192k"
 
+    if formats.ext_of(output) not in ENHANCE_EXTS:
+        raise EditorError("La mejora de video exporta a MP4, MOV o MKV.")
     check_environment(settings)
     rng = effective_range(project, in_out, settings.test_mode)
     if rng[1] - rng[0] <= 1e-3:
@@ -97,7 +100,8 @@ def render_enhanced(project: Project, output: str, settings: EnhanceSettings,
             mid_args = INTERMEDIATE_ARGS + color_info(project.height)["tags"]
             render_project(project, mid, on_progress=lambda f: progress(f * STAGE1_SHARE),
                            should_cancel=cancelled, in_out=rng, video_args=mid_args,
-                           hwaccel_args=hwaccel, audio_bitrate=audio_bitrate)
+                           hwaccel_args=hwaccel, audio_bitrate=audio_bitrate,
+                           **{k: options[k] for k in ("audio_rate", "audio_channels") if options.get(k)})
             if cancelled():
                 raise RenderCancelled("Exportación cancelada.")
             info = probe(mid)
@@ -105,11 +109,7 @@ def render_enhanced(project: Project, output: str, settings: EnhanceSettings,
             plan = plan_for(info.width, info.height, settings)
             if not plan.ok:
                 raise EditorError(plan.message)
-            project_file = None
-            if embed and is_cat_path(out):
-                project_file = os.path.join(work, "proyecto.ccsp")
-                project.save(project_file)
-            container = container_args(out, project.name, project_file)
+            container = formats.container_args(out)
 
             def stage2(vargs: Sequence[str]) -> str:
                 status(f"Etapa 2 de 2: mejorando a {plan.out_w}×{plan.out_h}…")

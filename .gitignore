@@ -6,3 +6,7 @@ __pycache__/
 venv/
 cache/
 *.zip
+build/
+dist/
+Output/
+/catai/

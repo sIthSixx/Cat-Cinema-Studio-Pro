@@ -17,15 +17,16 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from pyedit.project import AUDIO_EXTS, IMAGE_EXTS, Project, is_image
 
-APP_VENDOR = "VibeCodeLab"
+APP_VENDOR = "KimeraStudios"
+OLD_VENDORS = ("VibeCodeLab",)            # nombres anteriores del sello: sus datos se mueven solos
 APP_NAME = "CatCinemaStudioPro"
 PROJECT_EXT = ".ccsp"
 
-VIDEO_EXTS = (".mp4", ".cat", ".mkv", ".avi", ".mov", ".m4v", ".ts", ".webm", ".flv", ".wmv")
+VIDEO_EXTS = (".mp4", ".mkv", ".avi", ".mov", ".m4v", ".ts", ".webm", ".flv", ".wmv")
 MEDIA_EXTS = VIDEO_EXTS + tuple(AUDIO_EXTS) + tuple(IMAGE_EXTS)
 
-UI_VERSION = 2                       # sube cuando cambia la apariencia por defecto (ver Settings.load)
-THEMES = ("Negro Cyber", "Gris Profesional", "OLED Absoluto")
+UI_VERSION = 3                       # sube cuando cambia la apariencia por defecto (ver Settings.load)
+THEMES = ("Black Cat Cinema", "Gris Profesional", "OLED Absoluto")
 PLAY_MODES = ("Normal", "Repetir", "Aleatorio")
 RECENTS_MAX = 10
 
@@ -34,13 +35,62 @@ RECENTS_MAX = 10
 # Archivos JSON seguros
 # --------------------------------------------------------------------------
 
-def app_data_dir(base: Optional[str] = None) -> str:
-    """Carpeta de datos del usuario (AppData en Windows). Se crea si no existe."""
+PORTABLE_MARKER = "portable.txt"     # junto al .exe: la versión portable guarda todo en su carpeta
+PORTABLE_DATA = "datos"
+
+
+def portable_data_dir(exe_dir: str) -> Optional[str]:
+    """Carpeta de datos de la versión portable (`datos` junto al .exe) si existe el archivo `portable.txt`; si no, None."""
+    if os.path.isfile(os.path.join(exe_dir, PORTABLE_MARKER)):
+        return os.path.join(exe_dir, PORTABLE_DATA)
+    return None
+
+
+def packaged_local_dir() -> Optional[str]:
+    """Si este Python es de la Microsoft Store (paquete MSIX), Windows desvía en silencio lo que escribe en LOCALAPPDATA
+    a «Packages/<paquete>/LocalCache/Local». FFmpeg y los demás programas que lanzamos NO están en el paquete y
+    buscarían la ruta de siempre, donde no hay nada (proxies y máscaras fallaban). Devuelve la carpeta real; None si
+    no hay paquete (el .exe instalado, Python normal)."""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        length = ctypes.c_uint32(0)
+        k32 = ctypes.windll.kernel32
+        if k32.GetCurrentPackageFamilyName(ctypes.byref(length), None) != 122:     # 122 = falta espacio: SÍ hay paquete
+            return None
+        buf = ctypes.create_unicode_buffer(length.value)
+        if k32.GetCurrentPackageFamilyName(ctypes.byref(length), buf) != 0:
+            return None
+        local = os.environ.get("LOCALAPPDATA")
+        return os.path.join(local, "Packages", buf.value, "LocalCache", "Local") if local and buf.value else None
+    except Exception:                                  # noqa: BLE001
+        return None
+
+
+def app_data_dir(base: Optional[str] = None, exe_dir: Optional[str] = None) -> str:
+    """Carpeta de datos del usuario (AppData en Windows), o la de la versión portable. Se crea si no existe."""
+    if base is None and exe_dir:
+        portable = portable_data_dir(exe_dir)
+        if portable:
+            os.makedirs(portable, exist_ok=True)
+            return portable
     if base is None:
-        base = os.environ.get("LOCALAPPDATA")
+        base = packaged_local_dir() or os.environ.get("LOCALAPPDATA")
     if not base:
         base = os.path.join(os.path.expanduser("~"), ".local", "share")
     path = os.path.join(base, APP_VENDOR, APP_NAME)
+    if not os.path.isdir(path):                   # ajustes y caché de cuando el sello tenía otro nombre
+        for old_vendor in OLD_VENDORS:
+            old = os.path.join(base, old_vendor, APP_NAME)
+            if os.path.isdir(old):
+                try:
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+                    os.replace(old, path)
+                    os.rmdir(os.path.dirname(old))      # solo si quedó vacía
+                except OSError:
+                    pass
+                break
     os.makedirs(path, exist_ok=True)
     return path
 
@@ -91,17 +141,26 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "capture_folder": "",            # "" = Imágenes/CatCinemaStudioPro
     "theme": THEMES[0],
     "ui_version": UI_VERSION,
-    "auto_play": True,
+    # Origen NO reproduce solo al abrir un archivo (en un editor el sonido no debe empezar sin pulsar Espacio).
+    # Clave nueva a propósito: la antigua «auto_play» venía guardada como True en los ajustes de cada equipo.
+    "source_auto_play": False,
     "follow_playhead": True,         # la línea de tiempo sigue al cabezal al reproducir
+    "autosave_minutes": 3,           # copia automática del proyecto (0 = desactivada; ver editor/autosave.py)
     "last_tab": 0,
     "snap": True,
     "export_preset": "",
     "export_dir": "",
     "export_container": "",
-    "export_embed_project": True,
+    "export_rate_mode": "quality",    # tasa de bits del video: quality | vbr | cbr
+    "export_rate_kbps": 0,            # 0 = la sugerida para la imagen y el códec
+    "export_rate_max_kbps": 0,
+    "export_audio_kbps": 0,           # 0 = la de siempre de ese audio (AAC 192, Opus 160, MP3 320)
+    "export_audio_rate": 48000,       # 48000 o 44100 (Opus siempre 48000)
+    "export_audio_channels": 2,       # 2 = estéreo, 1 = mono
+    "export_audio_bits": 16,          # profundidad del PCM (WAV y ProRes): 16 o 24
     "export_enhance": {},             # última mejora usada en Exportar (ver editor/enhance_logic.py)
     "enhance_defaults": {},            # preferencias globales de la mejora (Configuración)
-    "enhance_weights_dir": "",         # carpeta con los modelos .pth del reescalado con IA
+    "enhance_weights_dir": "",         # carpeta extra de modelos .onnx del reescalado con IA
     "use_proxies": False,            # el monitor de programa reproduce proxies cuando existen
     "proxy_height": 540,
     "encoder_mode": "auto",          # auto = NVENC si hay GPU NVIDIA que lo soporte; cpu = solo CPU
@@ -354,9 +413,43 @@ class SourceMarks:
 
 
 def missing_media(project: Project) -> List[str]:
-    """Archivos que usa la secuencia y ya no existen (se avisa al abrir un proyecto)."""
-    used = {c.path for c in project.clips if c.path}
+    """Archivos que usan la secuencia o el panel Proyecto y ya no existen (se avisa al abrir un proyecto)."""
+    used = {c.path for c in project.clips if c.path} | {p for p in project.media if p}
     return sorted(p for p in used if not os.path.exists(p))
+
+
+def find_replacements(missing: Iterable[str], folder: str, max_files: int = 50000) -> Dict[str, str]:
+    """Busca en `folder` (y sus subcarpetas) un archivo con el mismo nombre que cada medio que falta.
+    Si hay varios con ese nombre, gana el que conserva más carpetas de la ruta original."""
+    wanted: Dict[str, List[str]] = {}
+    for old in missing:
+        wanted.setdefault(os.path.basename(old).lower(), []).append(old)
+    found: Dict[str, List[str]] = {}
+    seen = 0
+    for root, _dirs, files in os.walk(folder):
+        for name in files:
+            seen += 1
+            if name.lower() in wanted:
+                found.setdefault(name.lower(), []).append(os.path.join(root, name))
+        if seen >= max_files:
+            break
+
+    def shared_tail(a: str, b: str) -> int:
+        pa = os.path.normcase(os.path.dirname(a)).replace("\\", "/").split("/")
+        pb = os.path.normcase(os.path.dirname(b)).replace("\\", "/").split("/")
+        n = 0
+        while n < min(len(pa), len(pb)) and pa[-1 - n] == pb[-1 - n]:
+            n += 1
+        return n
+
+    out: Dict[str, str] = {}
+    for key, olds in wanted.items():
+        cands = found.get(key)
+        if not cands:
+            continue
+        for old in olds:
+            out[old] = max(cands, key=lambda c: shared_tail(old, c))
+    return out
 
 
 def target_track(project: Project, path: str, has_video: bool) -> int:

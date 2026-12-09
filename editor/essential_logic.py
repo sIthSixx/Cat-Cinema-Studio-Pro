@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional, Tuple
 
 from pyedit import effects
-from pyedit.project import Project, TClip
+from pyedit.project import TClip
 
 from .controller import Controller
 
@@ -71,7 +71,7 @@ def apply(controller: Controller, clip_id: str, tag: str, settings: Optional[Dic
         raise KeyError(f"Etiqueta desconocida: {tag}")
     values = {**DEFAULTS[tag], **(settings or {})}
     clip = controller.project.clip(clip_id)
-    if clip is None or clip.kind != "audio":
+    if clip is None or clip.kind not in ("audio", "nest_audio"):
         raise ValueError("El Sonido esencial se aplica a clips de audio.")
     with controller.transaction("Sonido esencial"):
         clip = controller.project.clip(clip_id)

@@ -5,7 +5,8 @@ Proxies (SIN Qt): copias ligeras de los videos para que la vista previa vaya flu
   * Mismo número de fotogramas y misma duración que el original (no se cambia el fps), así los
     cortes caen en el mismo sitio.
   * GOP corto y sin fotogramas B → saltar por la línea de tiempo y reproducir hacia atrás es rápido.
-  * Se codifica con NVENC si el perfil de hardware lo permite; si falla o no hay GPU, libx264.
+  * Se codifica con la GPU (NVENC, AMF o Quick Sync) si el perfil de hardware lo permite; si falla o no hay GPU,
+    libx264.
   * Los proxies viven en la carpeta de caché y se reutilizan entre sesiones (clave = ruta + fecha + tamaño).
 """
 from __future__ import annotations
@@ -16,9 +17,10 @@ import os
 import queue
 import subprocess
 import threading
-from typing import Callable, Dict, List, Optional, Set
+from typing import Callable, Dict, List, Optional
 
 from .core import NO_WINDOW, _bin
+from . import hardware
 from .hardware import HardwareProfile, get_profile
 from .project import AUDIO_EXTS, IMAGE_EXTS
 
@@ -47,19 +49,37 @@ def proxy_path(folder: str, src: str, height: int = DEFAULT_PROXY_HEIGHT) -> str
     return os.path.join(folder, f"{stem}_{key}_{height}p.mp4")
 
 
-def build_proxy_command(src: str, out: str, height: int = DEFAULT_PROXY_HEIGHT, gpu: bool = False) -> List[str]:
-    """Comando de FFmpeg para crear el proxy. gpu=True usa NVDEC + NVENC."""
+def _gpu_proxy_args(encoder: str) -> List[str]:
+    """Codificación rápida del proxy en la GPU de cada marca (calidad de sobra para editar)."""
+    if encoder == "h264_amf":
+        return ["-c:v", encoder, "-usage", "transcoding", "-quality", "speed", "-rc", "cqp", "-qp_i", "26",
+                "-qp_p", "28"]
+    if encoder == "h264_qsv":
+        return ["-c:v", encoder, "-preset", "veryfast", "-global_quality", "27"]
+    return ["-c:v", "h264_nvenc", "-preset", "p3", "-tune", "ll", "-rc", "vbr", "-cq", "27", "-b:v", "0"]
+
+
+def build_proxy_command(src: str, out: str, height: int = DEFAULT_PROXY_HEIGHT, gpu: bool = False,
+                        threads: int = 0, encoder: str = "h264_nvenc",
+                        hwaccel: Optional[List[str]] = None) -> List[str]:
+    """Comando de FFmpeg para crear el proxy. gpu=True decodifica y codifica en la GPU: `encoder` (h264_nvenc,
+    h264_amf o h264_qsv) y `hwaccel` (por defecto NVDEC). `threads` (>0) limita los hilos: los proxies se hacen de
+    fondo mientras editas, así que no deben quedarse con todo el procesador."""
     cmd = [_bin("ffmpeg"), "-y", "-hide_banner", "-loglevel", "error", "-nostdin"]
+    if threads > 0:
+        cmd += ["-threads", str(int(threads))]                      # decodificar
     if gpu:
-        cmd += ["-hwaccel", "cuda"]
+        cmd += list(hwaccel) if hwaccel is not None else ["-hwaccel", "cuda"]
+    pix = "nv12" if gpu and encoder == "h264_qsv" else "yuv420p"    # Quick Sync solo recibe NV12
     cmd += ["-i", os.path.abspath(src), "-map", "0:v:0", "-map", "0:a:0?",
-            "-vf", f"scale=-2:'min(ih,{int(height)})',format=yuv420p"]
+            "-vf", f"scale=-2:'min(ih,{int(height)})',format={pix}"]
     if gpu:
-        cmd += ["-c:v", "h264_nvenc", "-preset", "p3", "-tune", "ll", "-rc", "vbr", "-cq", "27", "-b:v", "0",
-                "-g", str(_GOP), "-bf", "0"]
+        cmd += _gpu_proxy_args(encoder) + ["-g", str(_GOP), "-bf", "0"]
     else:
         cmd += ["-c:v", "libx264", "-preset", "veryfast", "-tune", "fastdecode", "-crf", "26",
                 "-g", str(_GOP), "-bf", "0"]
+    if threads > 0:
+        cmd += ["-threads", str(int(threads)), "-filter_threads", str(int(threads))]     # escalar y codificar
     cmd += ["-c:a", "aac", "-b:a", "128k", "-ac", "2", "-ar", "48000", "-movflags", "+faststart", out]
     return cmd
 
@@ -188,13 +208,17 @@ class ProxyManager:
         out = self.path_for(src)
         part = out + ".part.mp4"
         prof = self._profile()
-        use_gpu = bool(prof and self._mode() != "cpu" and prof.gpu_encoder("h264") and prof.cuda_decode)
+        encoder = prof.gpu_encoder("h264") if prof is not None and self._mode() != "cpu" else None
+        hwaccel = hardware.decode_args(prof, "auto", encoder) if encoder else []
+        use_gpu = bool(encoder)
         for gpu in ([True, False] if use_gpu else [False]):
             try:
                 os.remove(part)
             except OSError:
                 pass
-            res = self._run(build_proxy_command(src, part, self.height, gpu=gpu).copy())
+            from .budget import current
+            res = self._run(build_proxy_command(src, part, self.height, gpu=gpu, threads=current().proxy_threads,
+                                                encoder=encoder or "h264_nvenc", hwaccel=hwaccel).copy())
             if getattr(res, "returncode", 1) == 0 and os.path.isfile(part) and os.path.getsize(part) > 0:
                 os.replace(part, out)
                 logging.info("Proxy listo (%s): %s", "GPU" if gpu else "CPU", out)

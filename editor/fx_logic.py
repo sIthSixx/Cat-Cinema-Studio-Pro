@@ -135,14 +135,30 @@ def hue_name(color: str) -> str:
     return "Color"
 
 
+def key_chroma_distance(color: str) -> float:
+    """Lo lejos que está un color del gris en el plano U/V, en la misma escala que usa la clave de croma (0 = gris).
+    Es lo que de verdad separa el fondo del sujeto: cuanto más cerca del gris, más ajustada debe ser la similitud."""
+    c = color.lstrip("#")
+    r, g, b = (int(c[i:i + 2], 16) for i in (0, 2, 4))
+    du = -0.168736 * r - 0.331264 * g + 0.5 * b
+    dv = 0.5 * r - 0.418688 * g - 0.081312 * b
+    return math.sqrt((du * du + dv * dv) / (255.0 * 255.0 * 2.0))
+
+
 def suggest_key(color: str) -> Dict[str, Any]:
-    """Valores iniciales razonables para una clave nueva según el color tomado con el gotero."""
+    """Valores iniciales para una clave nueva según el color tomado con el gotero. Vale para CUALQUIER color:
+    * con color de verdad (verde, azul, rojo, amarillo, magenta…) se quita por tono (croma) y la similitud se mide
+      contra lo lejos que está ese color del gris, así nunca se come los grises, negros ni la piel del sujeto;
+    * casi sin color (blanco, gris, negro) se quita por color exacto (RGB), que también mira el brillo."""
     c = color.lstrip("#")
     r, g, b = (int(c[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
     h, s, v = colorsys.rgb_to_hsv(r, g, b)
-    pure = s > 0.45 and v > 0.25 and (0.2 < h < 0.47 or 0.5 < h < 0.72)           # verde o azul de pantalla
-    return {"color": color, "mode": "chroma" if pure else "color", "similarity": 0.14 if pure else 0.2,
-            "blend": 0.08, "despill": 0.4 if pure else 0.0}
+    d = key_chroma_distance(color)
+    if d >= 0.06:
+        screen = s > 0.45 and v > 0.25 and (0.2 < h < 0.47 or 0.5 < h < 0.72)      # verde o azul: quitar derrame
+        return {"color": color, "mode": "chroma", "similarity": round(min(0.2, max(0.03, 0.42 * d)), 3),
+                "blend": round(min(0.1, max(0.02, 0.22 * d)), 3), "despill": 0.4 if screen else 0.0}
+    return {"color": color, "mode": "color", "similarity": 0.12, "blend": 0.06, "despill": 0.0}
 
 
 # --------------------------------------------------------------------------
@@ -251,8 +267,8 @@ class FxEditor:
         params = suggest_key(color)
         with self.c.transaction("Clave de croma"):
             clip = self.c.project.clip(clip_id)
-            if clip is None or clip.kind not in ("video", "image"):
-                raise ValueError("La clave de croma solo se aplica a videos e imágenes.")
+            if clip is None or clip.kind not in ("video", "image", "nest"):
+                raise ValueError("La clave de croma solo se aplica a videos, imágenes y secuencias anidadas.")
             for e in clip.effects:
                 if e["type"] == "chroma_key" and effects.resolved(e)["color"] == color.lower():
                     return e["id"]
@@ -374,9 +390,9 @@ def apply_from_panel(controller: Controller, presets, kind: str, key: str, clip_
         return f"Ajuste «{key}» aplicado a {len(targets)} clip(s)."
     if kind == "transition":
         from pyedit import transitions
-        vids = [i for i in clip_ids if (c := project.clip(i)) is not None and c.kind in ("video", "image")]
+        vids = [i for i in clip_ids if (c := project.clip(i)) is not None and c.kind in ("video", "image", "nest")]
         if not vids:
-            return "Las transiciones se aplican a clips de video o imagen."
+            return "Las transiciones se aplican a clips de video, imagen o secuencias anidadas."
         done = controller.set_transition(vids, side, key)
         where = "al inicio" if side == "in" else "al final"
         return f"«{transitions.label(key)}» puesta {where} de {done} clip(s)."

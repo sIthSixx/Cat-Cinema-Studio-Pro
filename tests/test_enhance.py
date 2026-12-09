@@ -11,7 +11,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import numpy as np  # noqa: E402
 
 from pyedit import EditorError, Project, RenderCancelled, probe, render_project  # noqa: E402
-from pyedit import catformat as cat  # noqa: E402
 from pyedit.enhance import EnhanceSettings, compute_output_size, plan_for  # noqa: E402
 from pyedit.enhance import models, pipeline, post  # noqa: E402
 from pyedit.enhance.config import PRESETS  # noqa: E402
@@ -74,18 +73,25 @@ class Config(unittest.TestCase):
 
 
 class Models(unittest.TestCase):
-    def test_pick_tile_grows_with_vram(self):
-        gb = 1024 ** 3
-        tiles = [models.pick_tile(g * gb) for g in (1, 4, 6, 8, 12, 16)]
-        self.assertEqual(tiles, sorted(tiles))
-        self.assertLess(models.pick_tile(8 * gb, half=False), models.pick_tile(8 * gb, half=True))
+    def test_tiled_upscale_has_no_seams(self):
+        frame = np.random.default_rng(1).integers(0, 256, (37, 53, 3), dtype=np.uint8)
+        for scale in (2, 4):
+            ref = frame.repeat(scale, axis=0).repeat(scale, axis=1)
+            up = (lambda x, s=scale: x.repeat(s, axis=2).repeat(s, axis=3))     # «red» de prueba: vecino más cercano
+            for tile in (8, 16, 64):
+                out = models.upscale_tiled(frame, up, scale, tile, pad=4)
+                self.assertEqual(out.shape, ref.shape)
+                self.assertEqual(int(np.abs(out.astype(int) - ref).max()), 0)    # trozos sin costuras ni saltos
+        self.assertLess(models.tile_for("rrdb", 4, "gpu"), models.tile_for("compact", 4, "gpu"))
+        self.assertLessEqual(models.tile_for("rrdb", 4, "cpu"), models.tile_for("rrdb", 4, "gpu"))
 
     def test_model_choice_and_local_path(self):
-        with tempfile.TemporaryDirectory() as d:
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d, mock.patch("pyedit.catai._candidates", return_value=[]):
             models.set_weight_folders([d])
             try:
-                self.assertEqual(models.choose_model_key("General / Real", 2.0), ("General / Real", 4))   # sin x2plus local
-                Path(d, "RealESRGAN_x2plus.pth").write_bytes(b"x")
+                self.assertEqual(models.choose_model_key("General / Real", 2.0), ("General / Real", 4))   # sin la red x2
+                Path(d, "general_x2.onnx").write_bytes(b"x")
                 self.assertEqual(models.choose_model_key("General / Real", 2.0), ("General / Real", 2))
                 self.assertEqual(models.choose_model_key("General / Real", 3.0), ("General / Real", 4))
                 st = models.model_status("General / Real", 2.0)
@@ -93,7 +99,20 @@ class Models(unittest.TestCase):
                 self.assertEqual(models.choose_model_key("Perfil inventado", 4.0), ("General / Real", 4))
             finally:
                 models.set_weight_folders([])
-        self.assertIsNone(models.local_model_path("RealESRGAN_x4plus.pth"))
+        self.assertIsNone(models.local_model_path("no_existe.onnx"))
+
+    def test_ai_models_upscale_for_real(self):
+        if not models.environment()["ai_ok"]:
+            self.skipTest("Este equipo no tiene los modelos de Cat AI")
+        frame = np.full((40, 56, 3), 120, np.uint8)
+        frame[10:30, 14:42] = (60, 170, 230)
+        for key in models.MODEL_SPECS:                       # en la CPU: rápido con un fotograma tan pequeño
+            net = models.ModelManager(device="cpu")
+            net.use(key)
+            out = net.enhance(frame, 56 * key[1], 40 * key[1])
+            self.assertEqual(out.shape, (40 * key[1], 56 * key[1], 3))
+            self.assertLess(float(np.abs(out.reshape(-1, 3).mean(0) - frame.reshape(-1, 3).mean(0)).max()), 25, key)
+        self.assertEqual(models.choose_model_key("General / Real", 2.0), ("General / Real", 2))
 
     def test_environment_never_crashes_and_explains(self):
         env = models.environment()
@@ -255,12 +274,14 @@ class RealExport(unittest.TestCase):
             return fr.astype(np.int16)
         self.assertGreater(float(np.abs(first(plain) - first(grainy)).mean()), 0.5)
 
-    def test_cat_container_with_embedded_project(self):
-        path = render_enhanced(self.project(), self.out("d.cat"), settings(), video_args=FAST_V, embed_project=True,
-                               in_out=(0, 0.5))
-        info = cat.read_info(path)
-        self.assertIsNotNone(info)
-        self.assertTrue(info["has_project"])
+    def test_mkv_output_and_formats_it_cannot_take(self):
+        path = render_enhanced(self.project(), self.out("d.mkv"), settings(), video_args=FAST_V, in_out=(0, 0.5))
+        self.assertTrue(os.path.isfile(path))
+        self.assertAlmostEqual(probe(path).duration, 0.5, delta=0.15)
+        for name in ("d.webm", "d.gif", "d.wav"):                  # la mejora sale en MP4, MOV o MKV
+            with self.assertRaises(EditorError):
+                render_enhanced(self.project(), self.out(name), settings(), video_args=FAST_V, in_out=(0, 0.5))
+            self.assertFalse(os.path.exists(self.out(name)))
 
     def test_cancel_removes_output(self):
         n = {"i": 0}
@@ -306,6 +327,13 @@ class RealExport(unittest.TestCase):
         with self.assertRaises(EditorError) as ctx:
             render_enhanced(self.project(), self.out("ai.mp4"), settings(engine="ai"), video_args=FAST_V)
         self.assertIn("Clásico", str(ctx.exception))
+
+    def test_ai_render_with_cat_ai(self):
+        if not models.environment()["ai_ok"]:
+            self.skipTest("Este equipo no tiene los modelos de Cat AI")
+        out = render_enhanced(self.project(), self.out("ia.mp4"), settings(engine="ai", profile="General rápido",
+                              target="1080p"), video_args=FAST_V, in_out=(0, 0.4), enhancer=models.ModelManager(device="cpu"))
+        self.assertEqual((probe(out).width, probe(out).height), (1920, 1080))
 
 
 if __name__ == "__main__":

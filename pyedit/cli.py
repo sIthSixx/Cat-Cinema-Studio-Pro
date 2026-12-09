@@ -37,12 +37,12 @@ def _render(tl: Timeline, output: str) -> int:
 def cmd_info(args) -> int:
     info = probe(args.input)
     print(f"Archivo : {info.path}")
-    print(f"Duracion: {info.duration:.2f} s")
+    print(f"Duración: {info.duration:.2f} s")
     if info.has_video:
         print(f"Video   : {info.width}x{info.height} @ {info.fps:.2f} fps")
     else:
         print("Video   : no")
-    print(f"Audio   : {'si' if info.has_audio else 'no'}")
+    print(f"Audio   : {'sí' if info.has_audio else 'no'}")
     return 0
 
 
@@ -66,10 +66,10 @@ def cmd_project(args) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="pyedit", description="Editor de video minimo sobre FFmpeg.")
+    parser = argparse.ArgumentParser(prog="pyedit", description="Editor de video mínimo sobre FFmpeg.")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    s = sub.add_parser("info", help="muestra duracion, resolucion y audio de un archivo")
+    s = sub.add_parser("info", help="muestra duración, resolución y audio de un archivo")
     s.add_argument("input")
     s.set_defaults(func=cmd_info)
 
@@ -82,7 +82,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("join", help="une varios videos en orden")
     s.add_argument("inputs", nargs="+")
-    s.add_argument("--crossfade", type=float, default=0.0, help="segundos de transicion (def. 0 = corte directo)")
+    s.add_argument("--crossfade", type=float, default=0.0, help="segundos de transición (def. 0 = corte directo)")
     s.add_argument("--transition", default="fade", help="fade, dissolve, wipeleft, slideleft... (def. fade)")
     _common(s)
     s.set_defaults(func=cmd_join)

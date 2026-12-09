@@ -1,7 +1,8 @@
 """
 Módulo de color «Cat Color» (Qt): el módulo propio de Cat Cinema Studio Pro para corregir y estilizar el color de un clip.
 
-Pestañas: Básico · Ruedas · Curvas · HSL · Creativo · Viñeta · Looks · Croma.
+Pestañas: Corrección (secciones plegables: Ruedas y Curvas abiertas; Básico, HSL, Creativo y Viñeta
+plegadas) · Looks · Croma. Antes eran 8 pestañas que no cabían en el panel.
 * Todo actúa sobre el clip seleccionado (o ese fragmento si se cortó: cada fragmento tiene sus propios efectos).
 * Cada deslizador modifica el efecto `cat_color` del clip; el render usa exactamente esos valores. Un arrastre = un paso de deshacer.
 * Looks: galería con miniaturas reales del fotograma actual del clip, dibujadas con los mismos filtros de la exportación.
@@ -20,10 +21,11 @@ from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton,
                                QScrollArea, QTabWidget, QToolButton, QVBoxLayout, QWidget)
 
-from pyedit import catcolor, effects, preview
+from pyedit import budget, catcolor, effects, preview
 
 from . import fx_logic as fl
 from .controller import Controller
+from .export_widgets import CollapsibleSection
 from .fx_controls import FxCard
 from .param_widgets import CurveParam, ParamWidget, make_param_widget
 
@@ -33,27 +35,27 @@ CURVE_CHANNELS = (("master", "Maestra", "#e8e8ec"), ("r", "Rojo", "#ff5a5a"), ("
 THUMB_W = 160
 
 
-class _Page(QScrollArea):
-    """Página con barra de desplazamiento y un botón «Restablecer sección»."""
+SECTION_ORDER = ("Ruedas", "Curvas", "Básico", "HSL", "Creativo", "Viñeta")     # lo más usado primero
+OPEN_SECTIONS = ("Ruedas", "Curvas")
+WHEEL_SIZE = 100                    # tres ruedas en fila caben en el panel de color (380 px)
+
+
+class _Page(QWidget):
+    """Contenido de una sección plegable, con su botón «Restablecer sección»."""
 
     def __init__(self, panel: "ColorPanel", section: str):
         super().__init__()
         self.panel, self.section = panel, section
-        self.setWidgetResizable(True)
-        self.setFrameShape(QFrame.Shape.NoFrame)
-        body = QWidget()
-        self.box = QVBoxLayout(body)
-        self.box.setContentsMargins(8, 6, 8, 8)
+        self.box = QVBoxLayout(self)
+        self.box.setContentsMargins(4, 2, 4, 8)
         self.box.setSpacing(2)
-        self.setWidget(body)
         self.widgets: Dict[str, ParamWidget] = {}
         self.reset_btn = QPushButton("Restablecer " + section.lower())
-        self.reset_btn.setToolTip("Devuelve todos los valores de esta pestaña a su estado neutro")
+        self.reset_btn.setToolTip("Devuelve todos los valores de esta sección a su estado neutro")
         self.reset_btn.clicked.connect(lambda checked=False: panel.reset_section(section))
 
     def finish(self) -> None:
         self.box.addWidget(self.reset_btn)
-        self.box.addStretch(1)
 
     def update_values(self, values: dict) -> None:
         for key, w in self.widgets.items():
@@ -81,11 +83,12 @@ class ColorPanel(QWidget):
         self.title.setStyleSheet("font-weight: bold; font-size: 14px;")
         self.clip_label = QLabel("")
         self.clip_label.setObjectName("Hint")
+        self.clip_label.setMinimumWidth(20)                # el nombre del clip se corta antes que empujar el panel
         self.enabled = QCheckBox("Activo")
         self.enabled.setToolTip("Compara antes y después: apaga o enciende todo el color de este clip")
         self.enabled.toggled.connect(self._on_enabled)
         self.btn_remove = QToolButton()
-        self.btn_remove.setText("Quitar Cat Color")
+        self.btn_remove.setText("Quitar")
         self.btn_remove.setToolTip("Elimina el efecto de color de este clip por completo")
         self.btn_remove.clicked.connect(lambda checked=False: self.remove_color())
         head = QHBoxLayout()
@@ -97,10 +100,23 @@ class ColorPanel(QWidget):
 
         self.tabs = QTabWidget()
         self.pages: Dict[str, _Page] = {}
-        for section in ("Básico", "Ruedas", "Curvas", "HSL", "Creativo", "Viñeta"):
+        self.sections: Dict[str, CollapsibleSection] = {}
+        body = QWidget()
+        col = QVBoxLayout(body)
+        col.setContentsMargins(6, 4, 6, 8)
+        col.setSpacing(0)
+        for section in SECTION_ORDER:
             page = self._build_page(section)
             self.pages[section] = page
-            self.tabs.addTab(page, section)
+            sec = CollapsibleSection(section, page, open_=section in OPEN_SECTIONS)
+            self.sections[section] = sec
+            col.addWidget(sec)
+        col.addStretch(1)
+        self.correction = QScrollArea()
+        self.correction.setWidgetResizable(True)
+        self.correction.setFrameShape(QFrame.Shape.NoFrame)
+        self.correction.setWidget(body)
+        self.tabs.addTab(self.correction, "Corrección")
         self.looks = QListWidget()
         self.looks.setViewMode(QListWidget.ViewMode.IconMode)
         self.looks.setIconSize(QSize(THUMB_W, int(THUMB_W * 9 / 16)))
@@ -156,12 +172,29 @@ class ColorPanel(QWidget):
             self.curve.committed.connect(lambda pts: self.editor.set(self.clip_id, "", self._curve_key(), pts, "cat_color")
                                          if self.clip_id else None)
             self.curve_combo.currentIndexChanged.connect(lambda i: self._show_curve())
+            self.curve_combo.setToolTip("Canal de la curva")
             page.box.addWidget(self.curve_combo)
             page.box.addWidget(self.curve, 0, Qt.AlignmentFlag.AlignHCenter)
             hint = QLabel("Clic: punto nuevo · arrastrar: mover · clic derecho o doble clic: quitar punto")
             hint.setObjectName("Hint")
             hint.setWordWrap(True)
             page.box.addWidget(hint)
+        elif section == "Ruedas":
+            row = QHBoxLayout()                         # sombras · medios · luces, una al lado de otra
+            row.setSpacing(4)
+            for p in catcolor.section_params(section):
+                w = make_param_widget(p)
+                if w is None:
+                    continue
+                if p.kind == "wheel":
+                    w.SIZE = WHEEL_SIZE
+                    w.setFixedSize(WHEEL_SIZE + 8, WHEEL_SIZE + 34)
+                    row.addWidget(w, 1, Qt.AlignmentFlag.AlignHCenter)
+                else:
+                    page.box.addWidget(w)
+                page.widgets[p.key] = w
+                self._wire(w, p.key)
+            page.box.insertLayout(0, row)
         else:
             for p in catcolor.section_params(section):
                 w = make_param_widget(p)
@@ -284,7 +317,7 @@ class ColorPanel(QWidget):
     def target(self):
         """Clip de video/imagen sobre el que se trabaja (el seleccionado)."""
         clip = self.c.inspected_clip()
-        return clip if clip is not None and clip.kind in ("video", "image") else None
+        return clip if clip is not None and clip.kind in ("video", "image", "nest", "adjust") else None
 
     def _on_event(self, event: str) -> None:
         if event in ("selection", "project"):
@@ -347,7 +380,7 @@ class ColorPanel(QWidget):
         if self.tabs.currentWidget() is not self.looks:
             return
         clip = self.target()
-        if clip is None:
+        if clip is None or not clip.path:          # anidado o capa de ajuste: sin archivo del que sacar miniaturas
             return
         t = max(clip.src_in + (self.c.playhead - clip.start) * max(clip.speed, 0.01), 0.0)
         key = (clip.path, round(t, 1))
@@ -366,7 +399,7 @@ class ColorPanel(QWidget):
                 if not preview.extract_frame(path, t, out, 320):
                     return
                 folder = os.path.join(self.cache_dir, f"th_{seq}")
-                preview.look_thumbnails(out, catcolor.LOOK_NAMES, folder, width=THUMB_W,
+                preview.look_thumbnails(out, catcolor.LOOK_NAMES, folder, width=THUMB_W, workers=budget.current().workers,
                                         on_done=lambda n, f: seq == self._thumb_seq and self.thumb_ready.emit(n, f))
             except Exception:                                  # noqa: BLE001 - las miniaturas son un adorno: nunca rompen la app
                 log.exception("miniaturas de looks")

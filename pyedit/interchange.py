@@ -311,7 +311,7 @@ def _path_of(url: str) -> str:
         p = unquote(urlparse(url).path)
         if re.match(r"^/[A-Za-z]:", p):                                  # file:///C:/x -> C:/x
             p = p[1:]
-        return p
+        return os.path.normpath(p) if os.name == "nt" else p      # en Windows, como guarda el proyecto sus medios
     return url
 
 

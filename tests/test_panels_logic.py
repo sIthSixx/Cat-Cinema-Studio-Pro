@@ -7,6 +7,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+A = os.path.abspath          # rutas esperadas tal como las guarda el proyecto (en Windows llevan la unidad)
+
 from editor import panels_logic as pl  # noqa: E402
 from editor.controller import Controller  # noqa: E402
 from editor.presets import PresetStore  # noqa: E402
@@ -25,15 +27,15 @@ class ProjectPanel(unittest.TestCase):
     def test_root_and_nested_views(self):
         root = pl.project_view(self.c.project)
         self.assertEqual([b["name"] for b in root.bins], ["Tomas"])
-        self.assertEqual(root.media, ["/m/boda.mp4", "/m/musica.mp3"])
+        self.assertEqual(root.media, [A("/m/boda.mp4"), A("/m/musica.mp3")])
         self.assertEqual(root.crumbs, [("", "Proyecto")])
         inner = pl.project_view(self.c.project, self.b)
-        self.assertEqual(inner.media, ["/m/paisaje.mp4"])
+        self.assertEqual(inner.media, [A("/m/paisaje.mp4")])
         self.assertEqual([n for _, n in inner.crumbs], ["Proyecto", "Tomas", "Cielos"])
 
     def test_search_looks_everywhere(self):
         v = pl.project_view(self.c.project, "", "pais")
-        self.assertEqual(v.media, ["/m/paisaje.mp4"])
+        self.assertEqual(v.media, [A("/m/paisaje.mp4")])
         self.assertEqual(pl.project_view(self.c.project, "", "tomas").bins[0]["id"], self.a)
         self.assertEqual(pl.count_text(pl.project_view(self.c.project, "", "boda")), "1 elemento")
 

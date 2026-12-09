@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 from typing import Optional
 
+from pyedit.kinds import ADJUST, NEST, NEST_AUDIO
 from pyedit.project import Project, TClip
 
 # extensión de audio → clave de la paleta
@@ -26,6 +27,8 @@ def audio_key(path: str) -> str:
 def color_key(clip: TClip, project: Optional[Project] = None) -> str:
     if clip.kind == "text":
         return "textclip"
+    if clip.kind in (NEST, NEST_AUDIO, ADJUST):              # secuencia anidada (índigo) y capa de ajuste (gris)
+        return clip.kind
     if clip.kind != "audio":
         return clip.kind if clip.kind in ("video", "image") else "video"
     if clip.link and project is not None and any(

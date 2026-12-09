@@ -37,18 +37,18 @@ def build_report(settings: Optional[EnhanceSettings] = None, include_ai: bool = 
              f"FFmpeg: {_ffmpeg_version()}",
              f"numpy: {_module_version('numpy')} · OpenCV: {_module_version('cv2')}"]
     if include_ai:
-        lines.append(f"PyTorch: {_module_version('torch')} · CUDA disponible: {'sí' if env['cuda'] else 'no'}"
-                     + (f" · {env['gpu_name']} ({env['vram_gb']} GB)" if env["gpu_name"] else ""))
-        lines.append(f"realesrgan/basicsr: {'sí' if env['realesrgan'] else 'no'}")
+        lines.append(f"Cat AI (onnxruntime): {_module_version('onnxruntime')} · tarjeta gráfica: "
+                     f"{'sí (DirectML)' if env['gpu'] else 'no, se usa el procesador'}")
+        lines.append(f"Modelos de la mejora: {'incluidos' if env['models'] else 'faltan'}")
     smi = GpuMonitor().query()
     if smi:
         lines.append(f"nvidia-smi: {smi['name']} · {smi['temp']:.0f} °C · VRAM {smi['mem_used']:.0f}/{smi['mem_total']:.0f} MB"
                      f" · controlador {smi['driver']}")
     else:
-        lines.append("nvidia-smi: no disponible (sin GPU NVIDIA o sin controlador)")
+        lines.append("nvidia-smi: no disponible (la pausa por temperatura solo lee tarjetas NVIDIA)")
     status = models.model_status(es.profile, 2.0)
     lines.append(f"Modelo de IA ({es.profile}): {status['file']} — "
-                 f"{'en disco' if status['present'] else 'no está en tus carpetas; se descarga la primera vez'}")
+                 f"{'incluido' if status['present'] else 'falta: vuelve a instalar el programa'}")
     lines.append(f"Motor clásico listo: {'sí' if env['classic_ok'] else 'no'} · IA lista: {'sí' if env['ai_ok'] else 'no'}")
     if env["messages"]:
         lines.append("Pendiente:")

@@ -32,7 +32,7 @@ PANEL_TITLES: Dict[str, str] = {
     "meters": "Medidores de audio", "props": "Propiedades", "graphics": "Plantillas de gráficos",
     "essential": "Sonido esencial", "color": "Cat Color", "text": "Texto",
     "timecode": "Código de tiempo", "metadata": "Metadatos", "notes": "Notas del proyecto", "events": "Eventos",
-    "progress": "Progreso", "scopes": "Ámbitos de video",
+    "progress": "Progreso", "scopes": "Ámbitos de video", "cliptools": "Herramientas del clip",
 }
 PANEL_KEYS: Tuple[str, ...] = tuple(PANEL_TITLES)
 COMPACT = frozenset({"tools", "meters"})        # columnas finas: sin pestañas, solo un asa
@@ -41,8 +41,32 @@ PANEL_SHORTCUTS: Dict[str, str] = {"project": "Shift+1", "source": "Shift+2", "t
                                    "controls": "Shift+5", "mixer": "Shift+6", "effects": "Shift+7", "browser": "Shift+8"}
 
 
+# Nombre corto en la pestaña cuando el grupo tiene varias (el completo va en el tooltip y en «Ventana»)
+SHORT_TITLES: Dict[str, str] = {
+    "browser": "Medios", "controls": "Controles", "mixer": "Mezclador", "meters": "Medidores",
+    "graphics": "Gráficos", "scopes": "Ámbitos", "timecode": "Tiempo", "notes": "Notas", "info": "Info",
+    "essential": "Sonido", "cliptools": "Herramientas",
+}
+# Icono de cada panel: en un grupo con muchas pestañas, las que no se ven quedan solo con su icono (ver DockGroup)
+PANEL_ICONS: Dict[str, str] = {
+    "project": "folder", "browser": "drive", "effects": "fx", "info": "info", "markers": "marker", "history": "history",
+    "source": "film", "controls": "fx", "mixer": "mixer", "program": "play", "timeline": "tracks", "props": "transform",
+    "graphics": "graphics", "essential": "sound", "color": "color", "text": "text", "timecode": "stopwatch",
+    "metadata": "info", "notes": "text", "events": "list", "progress": "list", "scopes": "scopes", "cliptools": "wand",
+}
+MAX_TABS = 7        # pestañas por grupo en los espacios de fábrica (el inspector de Vertical usa 7: el de Edición y Cat Color)
+
+
 def title(key: str) -> str:
     return PANEL_TITLES.get(key, key)
+
+
+def tab_label(key: str, full: str, alone: bool) -> str:
+    """Texto de la pestaña: el título completo si va sola; si comparte grupo, el corto
+    (y sin el «: nombre del proyecto» de Proyecto/Secuencia)."""
+    if alone:
+        return full
+    return SHORT_TITLES.get(key) or full.split(":")[0].strip()
 
 
 # ---- constructores -------------------------------------------------------------------------------------
@@ -177,8 +201,21 @@ def activate(node: Node, key: str) -> Node:
     return tree
 
 
+# Dónde abrir un panel cerrado si no se dice otra cosa: junto al primero de estos que esté abierto
+NEAR: Dict[str, Tuple[str, ...]] = {
+    "source": ("program",), "scopes": ("program", "color"),
+    "controls": ("props", "essential", "color"), "mixer": ("essential", "props", "controls"),
+    "essential": ("props", "mixer"), "graphics": ("props", "text"), "text": ("props", "graphics"),
+    "color": ("props", "scopes"), "props": ("essential", "graphics", "controls"), "cliptools": ("props", "controls"),
+    "browser": ("project",), "effects": ("project", "browser"), "info": ("project",), "markers": ("project",),
+    "history": ("project",), "metadata": ("project",), "notes": ("project",), "events": ("project",),
+    "progress": ("project",), "timecode": ("program",),
+}
+
+
 def open_panel(node: Optional[Node], key: str, near: Optional[str] = None) -> Node:
-    """Abre un panel cerrado (junto a `near` si está abierto; si no, en el primer grupo) o lo trae al frente."""
+    """Abre un panel cerrado (junto a `near` si está abierto; si no, junto a su vecino natural de NEAR; si no, en el
+    primer grupo) o lo trae al frente."""
     if key not in PANEL_TITLES:
         raise KeyError(f"Panel desconocido: {key}")
     if node is None:
@@ -187,6 +224,10 @@ def open_panel(node: Optional[Node], key: str, near: Optional[str] = None) -> No
         return activate(node, key)
     tree = copy.deepcopy(node)
     path = find_group(tree, near) if near else None
+    for other in NEAR.get(key, ()) if path is None else ():
+        path = find_group(tree, other)
+        if path is not None:
+            break
     if path is None:
         path = groups(tree)[0][0]
     g = get(tree, path)
@@ -361,68 +402,94 @@ def missing(node: Optional[Node], required: Iterable[str]) -> List[str]:
 # ---- espacios de trabajo de fábrica ------------------------------------------------------------------
 
 WORKSPACES: Tuple[str, ...] = ("Importar", "Edición", "Recorte", "Color", "Ensamblaje", "Efectos", "Audio",
-                               "Subtítulos y gráficos", "Todos los paneles")
+                               "Subtítulos y gráficos", "Todos los paneles", "Vertical")
 PAGES: Tuple[str, ...] = ("Importar", "Edición", "Recorte", "Color")        # los que van como pestañas arriba al centro
 DEFAULT_WORKSPACE = "Edición"
-BIN_GROUP = ("project", "browser", "info", "effects", "markers", "history")
+LAYOUT_VERSION = 3              # súbelo al cambiar las disposiciones de fábrica: las recordadas se descartan una vez
+BIN_GROUP = ("project", "browser", "effects")                                 # abajo a la izquierda en Edición
+BIN_EXTRA = ("info", "markers", "history")
+# El módulo del inspector de Edición: los ajustes del clip y, en pestañas propias, todo lo que se le puede hacer
+INSPECTOR_GROUP = ("props", "cliptools", "controls", "essential", "text", "graphics")
+# El del espacio Vertical (Shorts / Reels / TikTok): es editar igual, así que trae TODO lo de Edición y, además,
+# Cat Color para los looks
+VERTICAL_GROUP = INSPECTOR_GROUP + ("color",)
+VERTICAL_PROGRAM_W = 380        # la columna del Programa en Vertical: el 9:16 se ve alto, de arriba abajo
+
+
+TOOLS_W, METERS_W = 56, 84                                                    # columnas finas de la franja de abajo
 
 
 def _bottom() -> Node:
     """Herramientas | Secuencia | Medidores (la franja de abajo de todos los espacios de trabajo)."""
-    return hsplit(fixed_a(64), tabs(["tools"]), hsplit(fixed_b(116), tabs(["timeline"]), tabs(["meters"])))
+    return hsplit(fixed_a(TOOLS_W), tabs(["tools"]), hsplit(fixed_b(METERS_W), tabs(["timeline"]), tabs(["meters"])))
+
+
+LIBRARY_W, INSPECTOR_W = 300, 400                                            # columnas de arriba (px)
+
+
+def _studio(library: Node, inspector: Node, top: float = 0.5) -> Node:
+    """El esqueleto común: biblioteca | inspector | Programa arriba, y la Secuencia a todo lo ancho debajo.
+    Cada espacio de trabajo pone en la biblioteca y el inspector SOLO lo que su tarea necesita."""
+    return vsplit(ratio(top),
+                  hsplit(fixed_a(LIBRARY_W), library, hsplit(fixed_a(INSPECTOR_W), inspector, tabs(["program"]))),
+                  _bottom())
 
 
 def workspace(name: str) -> Node:
-    """Disposición de fábrica de un espacio de trabajo (una copia nueva cada vez)."""
+    """Disposición de fábrica de un espacio de trabajo (una copia nueva cada vez). Cada uno trae solo los paneles de
+    su tarea (como mucho MAX_TABS pestañas por grupo); el resto se abre desde «Ventana»."""
     if name == "Importar":
         return vsplit(ratio(0.62),
                       hsplit(ratio(0.5), tabs(["browser", "info"]),
                              vsplit(ratio(0.55), tabs(["source"]), tabs(["project", "markers", "history"]))),
                       _bottom())
     if name == "Recorte":
-        return vsplit(ratio(0.6),
-                      hsplit(ratio(0.5), tabs(["source", "controls"]), tabs(["program"])),
-                      hsplit(ratio(0.22), tabs(["project", "effects", "markers", "history"]), _bottom()))
-    if name == "Color":
-        return hsplit(fixed_b(380),
-                      vsplit(ratio(0.58),
-                             hsplit(ratio(0.42), tabs(["source", "controls"]), tabs(["program"])),
-                             hsplit(ratio(0.3), tabs(["project", "info", "markers", "history"]), _bottom())),
-                      tabs(["color", "scopes", "effects"]))
-    if name == "Ensamblaje":
-        return vsplit(ratio(0.52),
-                      hsplit(ratio(0.46), tabs(list(BIN_GROUP)),
-                             hsplit(ratio(0.5), tabs(["source", "controls", "mixer"]), tabs(["program"]))),
+        # Montaje: revisar el material en Origen, marcar entrada/salida y llevarlo a la secuencia junto al Programa
+        return vsplit(ratio(0.56),
+                      hsplit(fixed_a(280), tabs(["project", "browser", "markers"]),
+                             hsplit(ratio(0.5), tabs(["source"]), tabs(["program"]))),
                       _bottom())
+    if name == "Ensamblaje":
+        # Organizar el material: la biblioteca grande, Origen para revisarlo y sus datos al lado
+        return vsplit(ratio(0.62),
+                      hsplit(ratio(0.44), tabs(["project", "browser"]),
+                             vsplit(ratio(0.66), hsplit(ratio(0.5), tabs(["source"]), tabs(["program"])),
+                                    tabs(["info", "metadata", "markers"]))),
+                      _bottom())
+    if name == "Color":
+        # Programa y Ámbitos lado a lado; Cat Color a todo lo alto
+        return hsplit(fixed_b(400),
+                      vsplit(ratio(0.6), hsplit(ratio(0.64), tabs(["program"]), tabs(["scopes"])), _bottom()),
+                      tabs(["color"]))
     if name == "Efectos":
-        return hsplit(fixed_b(320),
-                      vsplit(ratio(0.5),
-                             hsplit(ratio(0.5), tabs(["source", "controls", "mixer"], 1), tabs(["program"])),
-                             hsplit(ratio(0.3), tabs(["project", "browser", "info", "markers", "history"]), _bottom())),
-                      vsplit(ratio(0.5), tabs(["effects"]), tabs(["graphics"])))
+        return _studio(tabs(["effects"]), tabs(["controls", "props"]))
     if name == "Audio":
-        return hsplit(fixed_b(320),
-                      vsplit(ratio(0.5),
-                             hsplit(ratio(0.5), tabs(["mixer", "source", "controls"]), tabs(["program"])),
-                             hsplit(ratio(0.3), tabs(["project", "browser", "effects", "markers", "history"]), _bottom())),
-                      tabs(["essential"]))
+        # Mezclador y Sonido esencial; la secuencia alta para ver las pistas de audio
+        return vsplit(ratio(0.5),
+                      hsplit(fixed_b(340), hsplit(ratio(0.5), tabs(["mixer"]), tabs(["program"])), tabs(["essential"])),
+                      _bottom())
     if name == "Subtítulos y gráficos":
-        return hsplit(fixed_b(330),
-                      vsplit(ratio(0.5),
-                             hsplit(ratio(0.4), tabs(["text", "source", "controls"]), tabs(["program"])),
-                             hsplit(ratio(0.3), tabs(["project", "browser"]), _bottom())),
-                      tabs(["graphics", "props"]))
+        return _studio(tabs(["graphics"]), tabs(["text", "props"]))
+    if name == "Vertical":
+        # Shorts / Reels / TikTok: el Programa es una columna a todo lo alto a la derecha (el 9:16 se ve grande) y a
+        # la izquierda biblioteca | inspector arriba y la Secuencia debajo
+        return hsplit(fixed_b(VERTICAL_PROGRAM_W),
+                      vsplit(ratio(0.5), hsplit(fixed_a(LIBRARY_W - 20), tabs(list(BIN_GROUP)), tabs(list(VERTICAL_GROUP))),
+                             _bottom()),
+                      tabs(["program"]))
     if name == "Todos los paneles":
         return vsplit(ratio(0.5),
-                      hsplit(ratio(0.5), tabs(["source", "controls", "mixer", "text"]),
-                             hsplit(ratio(0.6), tabs(["program"]), tabs(["props", "color", "scopes", "graphics", "essential"]))),
-                      hsplit(ratio(0.26), tabs(list(BIN_GROUP) + ["metadata", "timecode", "notes", "events", "progress"]), _bottom()))
-    # Edición: Origen y compañía | Programa | Propiedades, y abajo Proyecto | Secuencia
-    return vsplit(ratio(0.57),
-                  hsplit(fixed_b(430),
-                         hsplit(ratio(0.5), tabs(["source", "controls", "mixer"]), tabs(["program"])),
-                         tabs(["props", "graphics", "essential", "text"])),
-                  hsplit(ratio(0.29), tabs(list(BIN_GROUP)), _bottom()))
+                      hsplit(ratio(0.5), tabs(["source", "controls", "mixer"]),
+                             hsplit(ratio(0.55), tabs(["program"]),
+                                    vsplit(ratio(0.5), tabs(["props", "cliptools", "color", "text"]),
+                                           tabs(["scopes", "graphics", "essential"])))),
+                      hsplit(ratio(0.36),
+                             hsplit(ratio(0.5), vsplit(ratio(0.5), tabs(list(BIN_GROUP)), tabs(list(BIN_EXTRA))),
+                                    vsplit(ratio(0.5), tabs(["metadata", "notes", "events"]), tabs(["timecode", "progress"]))),
+                             _bottom()))
+    # Edición: Proyecto | Propiedades y compañía | Programa (grande), y la Secuencia a todo lo ancho debajo.
+    # Sin Origen: se abre como pestaña junto al Programa al hacer doble clic en un medio (ver NEAR).
+    return _studio(tabs(list(BIN_GROUP)), tabs(list(INSPECTOR_GROUP)))
 
 
 def is_builtin(name: str) -> bool:

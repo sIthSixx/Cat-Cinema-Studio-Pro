@@ -1,33 +1,125 @@
 # Cat Cinema Studio Pro
 
+**Español** · [English](README.en.md)
+
 **Programa profesional de edición de video, libre y gratuito.** La idea es la misma que la de Blender: una alternativa
-completa que cualquiera puede descargar, usar, estudiar y compartir sin pagar nada. Escrito en Python + PySide6 sobre FFmpeg.
+completa que cualquiera puede descargar, usar, estudiar y compartir sin pagar nada.
 
-Creado por **César Neftalí Ureña** · Sello: **Vibe Code Lab** · Licencia: [GNU GPL v3 o posterior](LICENSE).
+Edición multipista con monitores de **Origen** y **Programa**, panel **Proyecto**, **Controles de efectos** con keyframes,
+corrección de color con **Cat Color**, mezclador de audio, **Cat AI** (inteligencia artificial local para recortar, seguir objetos
+y subtitular) y exportación con la GPU (NVIDIA, AMD o Intel). Escrito en Python + PySide6 sobre FFmpeg.
 
-> **Versión 1.05.** El motor (efectos, transiciones, Cat Color, mezcla, exportación) está probado con FFmpeg real
-> (540+ pruebas automáticas). La ventana se verificó con un simulador de Qt, pero **aún no se ha ejecutado con Qt real**
-> por quien la escribió: pueden aparecer detalles visuales. Si pasa, manda `cat_cinema_studio_pro.log` y se corrige.
-> Lo que aún no está figura en «Pendiente» al final.
+Creado por **César Neftalí Ureña** · Sello: **Kimera Studios** · Licencia: [GNU GPL v3 o posterior](LICENSE).
 
-## Descargar (Windows, sin instalar nada)
+![Página Edición](docs/capturas/edicion.png)
 
-En la página **Releases** de este repositorio descarga `Cat_Cinema_Studio_Pro_<versión>_Windows.zip`, descomprímelo y abre
-**Cat Cinema Studio Pro.exe** (FFmpeg ya viene incluido). Cada etiqueta `vX.YY` compila y publica una nueva versión sola.
+## Descargar (Windows)
 
-## Instalar y abrir desde el código (PyCharm, Windows)
+En **Releases** de este repositorio hay dos descargas. Las dos traen FFmpeg dentro: no hace falta instalar Python ni nada más.
 
-1. Instala FFmpeg: abre una terminal y escribe `winget install ffmpeg`. Ciérrala y ábrela de nuevo.
-2. En PyCharm abre la carpeta del proyecto. En la terminal de PyCharm: `pip install -r requirements.txt`
-3. Abre `cat_cinema_studio_pro.py` y pulsa **Run** (▶).
+| Descarga | Para qué |
+|---|---|
+| `Cat_Cinema_Studio_Pro_v2.0_Instalador.exe` | Lo normal. Instala el programa, crea accesos directos y abre los proyectos `.ccsp` con doble clic. Al desinstalar no borra tus proyectos ni tus ajustes. |
+| `Cat_Cinema_Studio_Pro_v2.0_Portable.zip` | Sin instalar: descomprime y abre **Cat Cinema Studio Pro.exe**. Guarda ajustes y caché en la carpeta `datos` de al lado, así que puedes llevarlo en una memoria USB. |
 
-Comprobación opcional: `python -m unittest discover -s tests -v` (las pruebas de ventana se activan solas al
-tener PySide6).
+Si Windows SmartScreen avisa («Windows protegió su PC»), pulsa **Más información → Ejecutar de todas formas**: el programa aún no está firmado.
+
+## Novedades de la 2.0
+
+**Cat AI: inteligencia artificial local.** Funciona en tu equipo, sin internet; los modelos vienen dentro del instalador.
+
+* **Scratching Cat** (`G`): pinta encima de una persona o un objeto y se recorta y se sigue en todo el clip, aunque algo se le cruce delante.
+  Para cubrir el clip entero, analiza en ambos sentidos desde el fotograma donde pintaste; si la máscara cubre solo una parte,
+  la tarjeta de Herramientas lo dice («Máscara parcial (17/127)») y fuera de ese tramo el clip se ve entero.
+* **Seguimiento de objetos:** textos y clips que siguen a un objeto (*Vincular al seguimiento*); los seguimientos se guardan con el proyecto.
+* **Subtítulos automáticos:** Cat AI escucha el audio y escribe los subtítulos; con **EasyCap** salen con animación pop.
+* **Reencuadre automático:** al pasar un video a vertical, el cuadro sigue a las personas.
+* **Cat Clipper:** busca los mejores momentos de un directo y los deja editados, en vertical y en horizontal.
+* Si otra aplicación tiene la GPU ocupada, Cat AI sigue en el procesador en vez de quedarse esperando.
+
+**Edición**
+
+* **Modo vertical (9:16)** con las zonas que tapan las apps y todas las herramientas de Edición, en su propio espacio de trabajo.
+* **Secuencias anidadas y capas de ajuste:** anida una parte del montaje y edítala por dentro; una capa de ajuste aplica color,
+  efectos y movimiento a todo lo que tiene debajo.
+* **Herramienta Texto:** dibuja el recuadro en el monitor y escribe directamente. Los textos se arrastran en el visor de Programa,
+  usan las fuentes del sistema y se pueden animar.
+* **EasyCut:** montaje automático que ordena los clips, quita silencios y añade zoom y disolvencias.
+* **Velocidad / duración** en un diálogo completo (el audio conserva el tono) y **clic derecho** con todas las acciones del clip.
+* **Línea de tiempo:** tiradores de fundido, keyframes de opacidad y volumen con Ctrl+clic, curvas suaves entre keyframes, onda que
+  sigue al volumen, duplicar con Alt+arrastrar y empujar con Alt+flechas.
+* **Herramientas del clip** con controles reales: clave de croma de cualquier color, estabilizador (fijo o suave) y ritmo del reencuadre.
+* **Propiedades:** *Transformar* siempre arriba y volumen en dB con keyframes.
+
+**Tu trabajo, a salvo**
+
+* **Copias automáticas** (cada 3 minutos; se cambia en Configuración) y recuperación al abrir si el programa se cerró mal.
+* **Guardado seguro:** un corte de luz mientras guardas no estropea el proyecto.
+* **Volver a enlazar medios** que se movieron o cambiaron de nombre.
+
+**Exportar**
+
+* **Formatos nuevos:** WebM (VP9 o AV1, sonido Opus), ProRes 422 HQ en MOV para seguir editando, GIF animado y **solo audio**
+  (WAV, FLAC, MP3 y M4A).
+* **Tasa de bits a elegir:** calidad constante, variable (VBR) o fija (CBR), con una tasa sugerida y el peso aproximado del archivo.
+* **Sección Audio:** de 96 a 320 kbps, 48 o 44,1 kHz, estéreo o mono, y 16 o 24 bits en WAV y ProRes.
+* Ventana reordenada: la cola explica para qué sirve; a la derecha, el fotograma del cabezal, el rango y un resumen en filas.
+* La exportación a `.cat` se retiró: el montaje se guarda en el proyecto (`.ccsp`). Un `.cat` antiguo es un MKV por dentro:
+  cámbiale la extensión a `.mkv` para abrirlo.
+
+**Rendimiento**
+
+* **Visor fluido** a los fps de la secuencia (24, 30, 60…).
+* **GPU de cualquier marca:** NVIDIA, AMD o Intel para exportar y para decodificar el material pesado, con respaldo en el procesador.
+* **Ajuste automático al equipo** (ligero, medio o potente) según la memoria, los núcleos y la VRAM; avisa cuando conviene usar proxies.
+* Monitores **Origen** y **Programa** más estables: el video no suena solo al cargarlo, el audio va con la imagen y sin cuadros negros.
+
+**Aspecto y ventana**
+
+* **Aspecto nuevo:** negro con morado y rojo, esquinas redondeadas y paneles como tarjetas; el tema **Black Cat Cinema** es el predeterminado y los tres fondos (Black Cat Cinema,
+  Gris Profesional y OLED Absoluto) comparten la misma identidad.
+* **Espacios de trabajo reorganizados:** diez, cada uno con lo suyo; se editan y se guardan, y los paneles se desacoplan en ventanas aparte.
+* **Actualización automática:** cuando hay una versión nueva aparece un botón junto a Exportar; un clic la descarga
+  (comprobando su huella SHA-256) y otro la instala y vuelve a abrir el programa. Sin ventanas emergentes.
+* **Valores arrastrables** en Controles de efectos, Propiedades, Cat Color y Sonido esencial: arrastra el número a izquierda o derecha
+  (Mayús = rápido, Ctrl = fino) o haz doble clic para escribirlo (acepta `75 %`, comas y `+=10`, `*2`). Cada arrastre es un solo paso de deshacer.
+* **Paneles más limpios:** como mucho tres pestañas por grupo, nombres cortos cuando comparten espacio y la ✕ solo en la pestaña activa.
+* **Cat Color reorganizado:** tres pestañas (Corrección · Looks · Croma); Ruedas y Curvas abiertas arriba y el resto en secciones plegables.
+* **Monitor de Programa** con la barra en dos filas (el tiempo ya no se encima) y **cabeceras de pista** más discretas.
+* **Página Importar** nueva: tarjetas con ícono y descripción y proyectos recientes con carpeta y fecha.
+* **Configuración** por secciones con iconos y tarjetas (General · Reproducción · Exportación y rendimiento · Mejora de video · Actualizaciones).
+
+**Extensiones, instalación y licencia**
+
+* **Menú Herramientas:** plugins de la comunidad y una conexión opcional para agentes de IA (MCP), apagada por defecto.
+* **Instalador .exe y versión portable**, con una autoprueba del ejecutable antes de publicarlo.
+* **Arreglos:** los efectos vuelven a funcionar con FFmpeg 9; audio y monitor de Origen sin congelarse (PySide6 6.12.1).
+* **Software libre:** licencia GNU GPL v3 o posterior.
+
+Lo de versiones anteriores está en [docs/HISTORIAL.md](docs/HISTORIAL.md).
+
+## Capturas
+
+| | |
+|---|---|
+| ![Importar](docs/capturas/importar.png) | ![Color](docs/capturas/color.png) |
+| **Importar:** tarjetas y proyectos recientes | **Color:** Cat Color con ruedas y curvas |
+| ![Exportar](docs/capturas/exportar.png) | ![Configuración](docs/capturas/preferencias.png) |
+| **Exportar:** cola, ajustes y resumen | **Configuración** por secciones |
+
+## Abrir desde el código (Windows)
+
+1. Instala Python 3.11 o más nuevo y FFmpeg (`winget install ffmpeg`; cierra y abre la terminal después).
+2. En la carpeta del proyecto: `pip install -r requirements.txt`
+3. Abre el programa: `python cat_cinema_studio_pro.py`
+
+Pruebas: `python -m unittest discover -s tests` (las de ventana se activan solas si está PySide6).
 
 ## Disposición
 
-Páginas arriba: **Importar · Edición · Recorte · Color · Exportar**. Cada una tiene su disposición de paneles; la lista y el
-detalle de cada panel están en `docs/PANELES.md`.
+Páginas arriba: **Importar · Edición · Recorte · Color**, y el botón **Exportar** a la derecha. En el menú **Espacio de trabajo**
+hay seis más (Ensamblaje, Efectos, Audio, Subtítulos y gráficos, Vertical y Todos los paneles); todos se pueden cambiar, guardar y
+restablecer, y cualquier panel se desacopla en una ventana aparte. La lista de paneles está en `docs/PANELES.md`.
 
 ## Atajos
 
@@ -39,44 +131,45 @@ Secuencia según el panel enfocado) · `,` `.` insertar/sobrescribir · `Ctrl+K`
 `F` fotograma de coincidencia · `Ctrl+M` exportar · `Ctrl+Z` deshacer.
 
 `T` añade un texto directamente en el cabezal.
-Herramientas: A (pista hacia delante), B (ripple), Y (slip), H (mano), Z (zoom); N, U y R aún no existen. Los atajos se cambian en **Ayuda → Personalizar atajos…**
+Herramientas: A (pista hacia delante), B (ripple), N (rolling), R (rate stretch), Y (slip), U (slide), H (mano), Z (zoom). Los atajos se cambian en **Ayuda → Personalizar atajos…**
 
 ## Línea de tiempo
 
 * Ondas de audio (también reflejan el volumen del clip), miniaturas, fundidos.
-* **Línea amarilla de volumen** en los clips de audio: arrástrala arriba/abajo (se pega al 100 %).
+* **Línea blanca de volumen** en los clips de audio: arrástrala arriba/abajo (se pega al 100 %); **Ctrl+clic** sobre ella (o sobre
+  la de opacidad en los de video) pone o quita un keyframe.
+* **Tiradores de fundido** en las esquinas de arriba del clip (salen al pasar el ratón): arrástralos para el fundido de entrada o de salida.
+* `Alt + arrastrar` duplica un clip · `Alt + flechas` lo empuja.
 * Mover clips entre pistas, recortar por los bordes, imán, selección por recuadro, ripple.
 * `Ctrl + rueda` zoom horizontal · `Alt + rueda` (o botones ▮+ ▮−) altura de pistas · rueda del medio: desplazar.
+* **Alto de una sola pista:** arrastra el borde de abajo de su cabecera (`Mayús`: todas las de su tipo) o haz doble clic
+  en la cabecera (alta / normal). El botón «Pistas» las devuelve todas a la altura estándar. Es solo vista: no entra en
+  deshacer ni hace recalcular el visor, y se guarda con el proyecto.
 * Marcadores de secuencia (verdes en la regla), clips desactivables, pistas con ojo/silencio y candado.
 
-## GPU NVIDIA (NVENC / NVDEC)
+## GPU (NVIDIA, AMD o Intel)
 
-Al abrir, el programa detecta en segundo plano si hay una GPU NVIDIA (GTX o RTX) y **prueba** de verdad cada codificador
-de NVENC. Si funciona, exporta con **NVENC** (H.264, H.265/HEVC o AV1 según tu tarjeta) y decodifica con NVDEC; si no
-hay GPU, o algo falla a mitad del render, reintenta solo con la CPU (libx264 / libx265 / SVT-AV1).
-Puedes forzar «Solo CPU» en **Edición → Preferencias**, donde también ves qué GPU se detectó.
+Al abrir, el programa detecta en segundo plano las tarjetas gráficas y **prueba** de verdad cada codificador: **NVENC** (NVIDIA),
+**AMF** (AMD) o **Quick Sync** (Intel), empezando por la gráfica con más memoria. Si funciona, exporta con ella (H.264,
+H.265/HEVC o AV1 según la tarjeta); si no hay GPU, o algo falla a mitad del render, reintenta solo con la CPU
+(libx264 / libx265 / SVT-AV1). Al reproducir material pesado (4K, H.265, 60 fps…) la gráfica también decodifica
+(NVDEC en NVIDIA, D3D11VA en AMD e Intel). Puedes forzar «Solo CPU» en **Configuración → Exportación y rendimiento**,
+donde también ves qué GPU se detectó.
 
-Alcance actual: NVENC/NVDEC. Los filtros (escalado, capas, textos) siguen en CPU; moverlos a CUDA es parte del
+Los filtros (escalado, capas, textos) van en la CPU, repartidos en varios hilos; moverlos a la GPU es parte del
 motor de render final, que se hará al final.
 
 ## Proxies
 
-**Clip → Crear proxies…** genera copias ligeras (360p–1080p, a elección en Preferencias) en segundo plano, con NVENC si
-hay GPU. El botón **Proxy** del monitor de Programa (o *Clip → Usar proxies*) alterna entre proxies y originales.
+**Clip → Crear proxies…** genera copias ligeras (360p–1080p, a elección en Configuración) en segundo plano, con la GPU si
+la hay. El botón **Proxy** del monitor de Programa (o *Clip → Usar proxies*) alterna entre proxies y originales.
 **La exportación siempre usa los originales.**
 
-## Línea de tiempo reutilizable y arrastre desde el monitor (Beta 0.2)
+## Propiedades, Controles de efectos y keyframes
 
-- El **monitor de origen** y el **rango de exportación** usan la misma minilínea: miniaturas de video + onda de audio, banderas de Entrada/Salida
-  arrastrables, rueda = zoom alrededor del cursor, botón derecho = desplazar. Al alejarte, los clips pasan a bloques de color sólido.
-- Desde el monitor de origen puedes arrastrar **solo video** o **solo audio** con los botones, o **mantener el clic sobre la pantalla** (≈0,35 s) y
-  arrastrar para llevar **video + audio juntos y sincronizados**. La línea de tiempo marca la pista destino de cada componente.
+Selecciona un clip y abre **Propiedades** (sección *Transformar*, siempre arriba) o **Controles de efectos**:
 
-## Controles del clip y keyframes (Beta 0.3)
-
-Selecciona un clip y abre **Controles del clip → Movimiento y animación**:
-
-- **Posición, Escala** (casilla «Escala uniforme»), **Rotación**, **Punto de anclaje** y **Opacidad**; el **Volumen** aparece con los clips de audio
+- **Posición, Escala** (casilla «Escala uniforme»), **Rotación**, **Punto de anclaje** y **Opacidad**; el **Volumen** (en dB) aparece con los clips de audio
   (y con los videos que tienen audio enlazado). La escala 100 % es el clip ajustado al encuadre, como se veía siempre.
 - El **cronómetro** de cada fila activa la animación (apagarlo borra sus keyframes). **◀ ◆ ▶** va al keyframe anterior, agrega o quita uno,
   va al siguiente; **↺** restablece. Si cambias un valor en una propiedad animada se crea un keyframe en el cabezal.
@@ -89,73 +182,47 @@ Selecciona un clip y abre **Controles del clip → Movimiento y animación**:
 
 ## Mejora de video (reescalado con IA o clásico) — opcional
 
-*Archivo → Exportar → pestaña **Mejora de video*** (se activa con un interruptor; apagada, exporta como siempre).
+*Exportar → sección **Mejora de video*** (se activa con una casilla; apagada, exporta como siempre).
 Reúne todas las funciones de tu rescalador sin su interfaz: resolución final 1080p/2K/4K, perfiles de IA (Real-ESRGAN),
 limpieza previa, intensidad, estabilizador de parpadeo, nitidez, grano, modo de potencia, pausa por temperatura de la GPU,
 modo prueba de 5 s, vista previa de un fotograma (original vs. mejorado) y diagnóstico. Hay presets de fábrica y los tuyos
 («Guardar preset…»). Las preferencias que se recuerdan entre proyectos están en **Configuración → Mejora de video**.
 
 * Funciona en dos etapas: se renderiza la secuencia a su resolución nativa (solo el rango elegido) y luego se mejora.
-* **Motor Clásico** (Lanczos): necesita `pip install numpy opencv-python`; no requiere GPU.
-* **Motor IA**: además `pip install torch --index-url https://download.pytorch.org/whl/cu121` y `pip install basicsr realesrgan`,
-  y una GPU NVIDIA. Los modelos `.pth` se buscan en la carpeta elegida en Configuración, en `weights/` de los datos del
-  usuario y en `weights/` junto al programa; si falta el modelo, se descarga la primera vez.
+* **Motor Clásico** (Lanczos): no usa IA ni necesita GPU.
+* **Motor IA**: lo hace Cat AI y ya viene dentro del instalador y de la versión portable (no hay que instalar ni descargar
+  nada). Usa la tarjeta gráfica de cualquier marca o, si no hay, el procesador (más lento). Desde el código, los modelos
+  se preparan una vez con `python packaging/convert_enhance.py catai` (pide PyTorch para CPU y `onnx`, solo para eso).
 * Si falta algo, la pestaña lo dice con claridad (no se simula nada).
 * **Rango de exportación:** toda la secuencia, marcas I/O o personalizado (inicio y fin exactos).
 
 ## Plugins (rescalador RTX y herramientas propias)
 
 Mira `plugins/_ejemplo_rescalador.py` y `pyedit/plugins.py`: un archivo `.py` en la carpeta `plugins/` con
-`register(api)` se carga al arrancar; si falla, el editor abre igual y anota el error en el log.
+`register(api)` se carga al arrancar; si falla, el editor abre igual y anota el error en el log. La guía completa está en
+[docs/PLUGINS.md](docs/PLUGINS.md).
+
+En el menú **Herramientas** están los plugins de la comunidad y la **conexión para agentes de IA (MCP)**, apagada por
+defecto: con ella, un asistente de IA puede manejar el programa desde tu equipo ([docs/AGENTES_IA.md](docs/AGENTES_IA.md)).
 
 ## Archivos importantes
 
-* Proyecto: extensión **`.ccsp`**. Datos del usuario (ajustes, caché, proxies, log): `%LOCALAPPDATA%\VibeCodeLab\CatCinemaStudioPro`
-  (el log es `cat_cinema_studio_pro.log`).
+* Proyecto: extensión **`.ccsp`**. Datos del usuario (ajustes, caché, proxies, log): `%LOCALAPPDATA%\KimeraStudios\CatCinemaStudioPro`
+  (el log es `cat_cinema_studio_pro.log`); en la versión portable, la carpeta `datos` junto al .exe.
 * `editor/` interfaz (Qt) · `pyedit/` motor sin interfaz (`docs/MOTOR_pyedit.md`) · `tests/` pruebas.
-
-## Novedades de la 1.05
-
-* **Selección de huecos:** clic en un tramo vacío de una pista lo selecciona (se ve con borde punteado); **Mayús+Supr** o «Eliminar y cerrar hueco» lo cierra (con las reglas de sincronía), Supr a secas no toca nada. Se puede deshacer.
-* **Ámbitos de video** (panel nuevo, en las páginas Color y «Todos los paneles»): forma de onda (RGB, Luma, YC, YC sin croma), parada (RGB, YUV, RGB-blanco), histograma y vectorscopios YUV (con marcas 75/100 % y línea de tono de piel) y HLS, sobre el fotograma del monitor de Programa. Menú ⚙: qué ámbitos ver, espacio de color (Rec. 601/709/2020), brillo, limitar señal. Solo analiza la imagen, no la cambia.
-
-## Novedades de la 1.04
-
-* **Bloqueo de sincronía y pista de destino por pista:** en la cabecera de cada pista hay dos botones nuevos (**D** = destino, **⇄** = sincronía; también en el menú de clic derecho de la pista). **Levantar** actúa solo sobre las pistas de destino; **Extraer** sobre las de destino y las de sincronía; **Insertar, Extraer, Borrar con ripple y Cerrar hueco** desplazan solo las pistas con sincronía (más la pista donde se borra/inserta). Una pista bloqueada (candado) no se toca nunca. Todo viene activado por defecto, así que nada cambia hasta que lo uses; los proyectos viejos se abren igual.
-* **Propiedades en secciones plegables** (Clip · Texto · Transformar · Audio): cabecera con el color de etiqueta y el nombre del clip, filas de Posición / Anclaje / Escala / Rotación / Opacidad y Nivel de audio con valor, **◀ ◆ ▶** de keyframes bajo el cabezal y **↺ restablecer**; lo plegado se recuerda. Los cambios modifican el video de verdad (son los mismos keyframes que Controles de efectos) y cada uno es un paso de deshacer.
-* **Cinco paneles nuevos:** **Código de tiempo** (varias filas: monitor activo/Programa/Origen, formatos timecode, pies+fotogramas 35/16 mm, fotogramas, muestras, segundos; modos actual/medio/duración/entrada-salida/restante), **Metadatos** (campos de registro por medio: escena, toma, cliente…; se guardan en el proyecto), **Notas del proyecto**, **Eventos** (avisos y errores del programa) y **Progreso** (exportaciones, cola y proxies en segundo plano). Todos en «Todos los paneles» y en el menú de paneles.
-
-## Novedades de la 1.03
-
-* **Reproductor nuevo en el monitor de Programa (servidor de fotogramas):** una sola superficie que pinta fotogramas compuestos por FFmpeg con la misma ruta que la exportación (lo que ves es lo que exportas: efectos, transiciones, movimiento y textos). Caché de fotogramas con presupuesto de memoria, fotograma más cercano mientras llega el exacto (sin destellos en negro), precarga por delante del cabezal al reproducir y reloj que espera a los primeros fotogramas. Se activa/desactiva en el menú ⚙ («Servidor de fotogramas»); si falla dos veces vuelve solo al reproductor clásico. El audio sigue saliendo del sistema de siempre.
-* **Página Importar rehecha** (completa, con tarjetas y recientes; ya no queda una pestaña bajo el reproductor) y **Barras y tono** generadas por el programa.
-
-## Novedades de la 1.02
-
-* **Línea de tiempo:** herramientas **Rolling (N)**, **Rate stretch (R)**, **Slip (Y)** y **Slide (U)**; los bordes de los clips se agarran según dónde haces clic (recorte, rolling entre dos clips, rate stretch con Ctrl); ripple de **marcadores** (opcional) y marcadores de **rango**, **capítulo** y con etiqueta de color; clic en un marcador de la regla = ir a él.
-* **Monitor de Programa:** el **timecode es un campo** (clic, escribe `1000` = 00:00:10:00, `1.00` = 1 s, `+15` / `-1.00` = relativo; arrastrarlo avanza fotogramas); menú ⚙ con **márgenes seguros**, **reproducir en bucle** lo marcado con I y O y **resolución de reproducción** (1, 1/2, 1/4, 1/8); los fotogramas exactos ya calculados se guardan y no se vuelven a calcular.
-* **Exportar rehecho en tres columnas:** Destinos y **cola de exportación** (agregar varios trabajos, subir/bajar, cancelar, reintentar, iniciar/detener, quitar terminados) · ajustes en **secciones plegables** (Archivo de medios, Mejora de video) · vista previa con el rango. Los motores (reescalado, mejora, NVENC, .cat) son los de siempre.
-* **Secuencias:** el primer clip fija la resolución y los fps como **un solo paso de deshacer**; nuevo **Secuencia ▸ Ajustar la secuencia al medio seleccionado** y, en el panel Proyecto, *Nueva secuencia a partir del clip*.
-
-## Novedades de la 1.01
-
-* **Ventana rehecha:** paneles acoplables que se cierran, se redimensionan por cualquier borde y se arrastran como pestañas; páginas al centro, **Exportar** arriba a la derecha; nueve espacios de trabajo que se guardan y restablecen (`docs/PANELES.md`).
-* **Panel Texto** con subtítulos .srt y .vtt (importar/exportar). El SRT ya no cuelga de Archivo.
-* **Intercambio con otros editores:** exportar EDL (CMX 3600), OpenTimelineIO y XML de línea de tiempo; importar EDL/OTIO como secuencia; marcadores a CSV.
-* **Edición:** Cerrar hueco / cerrar todos, Velocidad/duración con ripple (Ctrl+R), Fotograma congelado, botón Solo por pista, etiquetas de color, Guardar una copia, Revertir.
-
-## Novedades de la 1.0
-
-* Páginas de trabajo, paneles nativos, Mezclador, Sonido esencial, Plantillas de gráficos (`docs/PANELES.md`).
-* **Cat Color** con looks, curvas, ruedas, HSL y **croma con gotero** por clip.
-* **Transiciones** (disolver, fundido a negro, barridos y deslizamientos) arrastrables al borde de un clip, y **vista previa renderizada**.
-* Efectos de video y audio reales en el render; Levantar/Extraer; solo/silencio por pista; etiquetas de color (clic derecho en un clip).
 
 ## Pendiente
 
-Tracking (Fase 5) · Alt+arrastrar para duplicar · gráfica de velocidad y manijas Bézier ·
-menús Ajustar/Calidad del monitor de Programa · herramientas pluma y rectángulo · fundido de audio dentro de las transiciones (hoy usan fotogramas congelados
-como margen) · **motor de render final** (GPU de punta a punta, caché de render, previsualización en tiempo real).
+Lo que falta y en qué versión llega está en el [mapa de funciones](docs/MAPA_DE_FUNCIONES.md) (al final, *Plan por versiones*).
+Lo principal:
+
+* **2.0.1 / 2.0.2:** rotar textos, panorámica con vista previa, reproducir al revés, fundido cruzado automático, importar LUT y
+  elementos generados (color sólido, negro, barras).
+* **2.1:** varias secuencias independientes, curvas de velocidad, bajar la música sola cuando hay voz, rodillo de créditos y
+  edición por transcripción.
+* **Más adelante:** menú Ajustar (zoom) del monitor de Programa, herramientas pluma y rectángulo, fundido de audio dentro de las
+  transiciones (hoy usan fotogramas congelados como margen) y el **motor de render final** (GPU de punta a punta, caché de render,
+  previsualización en tiempo real).
 
 ## Licencia
 
@@ -163,3 +230,5 @@ Cat Cinema Studio Pro es **software libre** bajo la [GNU General Public License 
 de licencias que usa Blender. Puedes usarlo gratis para lo que quieras (también para trabajos comerciales), estudiar el
 código, cambiarlo y compartirlo. Si compartes una versión cambiada, tiene que seguir siendo libre y con su código.
 Se ofrece sin ninguna garantía.
+
+El FFmpeg incluido en las descargas tiene su propia licencia (GPL), en `ffmpeg/LICENSE.txt`.

@@ -8,26 +8,34 @@ evento: "project" (cambió la secuencia), "drag" (cambio en vivo mientras se arr
 from __future__ import annotations
 
 import json
+import math
 import os
 import tempfile
 import sys
 from contextlib import contextmanager
 from dataclasses import asdict
-from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from pyedit import EditorError, Project, probe
 from pyedit.core import MediaInfo
 from pyedit.project import (DEFAULT_IMAGE_DURATION, DEFAULT_TEXT_DURATION, EPS, TClip,
                             is_image, new_id)
+from pyedit.kinds import ADJUST, NESTED
+
+ADJUST_DEFAULT_DURATION = 5.0          # segundos de una capa de ajuste nueva sin marcas I/O
 
 Listener = Callable[[str], None]
 
 # Nombre (en español) de cada paso del panel Historial según el método que lo provocó.
 HISTORY_LABELS = {
-    "close_gap": "Cerrar hueco", "set_speed": "Velocidad", "freeze_frame": "Fotograma congelado",
+    "relink_media": "Volver a enlazar medios", "close_gap": "Cerrar hueco", "set_speed": "Velocidad", "freeze_frame": "Fotograma congelado",
     "insert_media": "Insertar medio", "razor": "Cuchilla", "split_at_playhead": "Añadir edición",
     "delete_selection": "Borrar", "unlink_selection": "Desenlazar", "set_props": "Cambiar propiedades",
     "edit_motion": "Controles del clip", "add_text": "Añadir texto", "import_srt": "Importar subtítulos",
+    "add_subtitles": "Subtítulos", "apply_easycap": "EasyCap", "remove_easycap": "Quitar EasyCap",
+    "build_montage": "EasyCut", "nudge": "Empujar clips", "fill_frame": "Rellenar el cuadro",
+    "make_vertical": "Secuencia vertical 9:16", "place_highlights": "Cat Clipper",
+    "apply_reframe": "Reencuadre automático",
     "toggle_track": "Cambiar pista", "add_track": "Añadir pista", "remove_track": "Quitar pista",
     "rename_track": "Renombrar pista", "paste": "Pegar", "paste_insert": "Pegar insertando",
     "set_seq_in": "Marcar entrada", "set_seq_out": "Marcar salida", "clear_seq_range": "Borrar entrada y salida",
@@ -66,6 +74,7 @@ class Controller:
         self._listeners: List[Listener] = []
         self._info: Dict[str, MediaInfo] = {}
         self._clipboard: List[Tuple[dict, float]] = []
+        self._nest_stack: List[dict] = []      # secuencias de fuera mientras se edita una anidada
 
     # ---- eventos -------------------------------------------------------
 
@@ -91,8 +100,17 @@ class Controller:
 
     def _load_snapshot(self, snap: str) -> None:
         keep = (self.project.media, self.project.bins, self.project.media_bin)   # el panel Proyecto no se deshace
+        heights = [(t.kind, t.height_scale) for t in self.project.tracks]       # ni el alto de las pistas (es vista)
         self.project = Project.from_dict(json.loads(snap))
         self.project.media, self.project.bins, self.project.media_bin = keep
+        if [t.kind for t in self.project.tracks] == [k for k, _ in heights]:
+            for t, (_, scale) in zip(self.project.tracks, heights):
+                t.height_scale = scale
+        if self._nest_stack:                  # dentro de una anidada: las secuencias son las del proyecto principal
+            outer = self._nest_stack[-1]["parent"]
+            self.project.sequences = outer.sequences
+            self.project.media_meta = outer.media_meta
+            self.project.width, self.project.height, self.project.fps = outer.width, outer.height, outer.fps
         alive = {c.id for c in self.project.clips}
         self.selection &= alive
 
@@ -183,6 +201,25 @@ class Controller:
         self._load_snapshot(token)
         self.notify("project")
 
+    # ---- alto de las pistas: vista, no edición ----------------------------
+
+    def set_track_heights(self, indices: Iterable[int], scale: float, live: bool = False) -> bool:
+        """Alto propio de unas pistas (borde de abajo de su cabecera, o doble clic en ella). Es vista, no edición: la
+        imagen y el sonido no cambian, así que no entra en deshacer ni avisa como cambio de la secuencia (el visor no
+        recompone nada y la vista previa renderizada sigue valiendo). Se guarda con el proyecto. `live`: mientras se
+        arrastra, sin avisar (al soltar, `track_heights_done`). True si cambió algo."""
+        before = [t.height_scale for t in self.project.tracks]
+        self.project.set_track_height_scale(list(indices), scale)
+        changed = [t.height_scale for t in self.project.tracks] != before
+        if changed and not live:
+            self.track_heights_done()
+        return changed
+
+    def track_heights_done(self) -> None:
+        """Cambió el alto de alguna pista: el proyecto queda «sin guardar» y nada más."""
+        self.dirty = True
+        self.notify("title")
+
     # ---- selección / cabezal / herramientas ---------------------------
 
     def select(self, ids: Iterable[str], additive: bool = False, toggle: bool = False) -> None:
@@ -240,7 +277,13 @@ class Controller:
     def step_playhead(self, seconds: float) -> None:
         self.set_playhead(self.playhead + seconds)
 
-    TOOLS = ("select", "razor", "track_forward", "ripple", "rolling", "rate", "slip", "slide", "hand", "zoom")
+    TOOLS = ("select", "razor", "track_forward", "ripple", "rolling", "rate", "slip", "slide", "hand", "zoom", "scratch",
+             "text")
+
+    @property
+    def timeline_tool(self) -> str:
+        """La herramienta tal como la entiende la línea de tiempo (Scratching Cat pinta en el monitor; ahí selecciona)."""
+        return "select" if self.tool in ("scratch", "text") else self.tool   # (Texto dibuja su recuadro en el monitor)
 
     def set_tool(self, tool: str) -> None:
         if tool in self.TOOLS and tool != self.tool:
@@ -276,11 +319,31 @@ class Controller:
         return added
 
     def remove_media(self, path: str) -> None:
+        path = os.path.abspath(path)                          # la misma forma que al añadirlo
         if path in self.project.media:
             self.project.media.remove(path)
             self.project.media_bin.pop(path, None)
             self.dirty = True
             self.notify("media")
+
+    def relink_media(self, mapping: Dict[str, str]) -> int:
+        """Vuelve a enlazar medios movidos o renombrados: cada ruta vieja pasa a la nueva en los clips, el panel
+        Proyecto, sus contenedores y sus metadatos (se puede deshacer). Devuelve cuántos archivos cambiaron."""
+        mapping = {old: os.path.abspath(new) for old, new in mapping.items() if new and old != new}
+        if not mapping:
+            return 0
+        p = self.project
+        with self.transaction():
+            for c in p.clips:
+                if c.path in mapping:
+                    c.path = mapping[c.path]
+            p.media = list(dict.fromkeys(mapping.get(m, m) for m in p.media))
+            p.media_bin = {mapping.get(k, k): v for k, v in p.media_bin.items()}
+            p.media_meta = {mapping.get(k, k): v for k, v in p.media_meta.items()}
+        for old in mapping:
+            self._info.pop(os.path.abspath(old), None)
+        self.notify("media")
+        return len(mapping)
 
     # ---- contenedores del panel Proyecto (no entran en el historial, como los medios) ----
 
@@ -301,7 +364,7 @@ class Controller:
         self.notify("media")
 
     def move_media_to_bin(self, paths: Iterable[str], bin_id: str) -> None:
-        self.project.move_media(list(paths), bin_id)
+        self.project.move_media([os.path.abspath(p) for p in paths], bin_id)   # misma forma que al añadirlos
         self.dirty = True
         self.notify("media")
 
@@ -428,6 +491,110 @@ class Controller:
         p = self.project
         return p.width, p.height, p.fps
 
+    # ---- vertical y relleno del cuadro ----
+
+    def cover_scale(self, clip: TClip) -> Optional[float]:
+        """Escala (%) con la que el clip llena todo el cuadro, recortando lo que sobra (sin bandas negras).
+        None si no se puede saber el tamaño del medio."""
+        p = self.project
+        try:
+            info = self.info(os.path.abspath(clip.path))
+        except EditorError:
+            return None
+        iw, ih = info.width, info.height
+        if iw <= 0 or ih <= 0 or p.width <= 0 or p.height <= 0:
+            return None
+        fit = min(p.width / iw, p.height / ih)              # así entra el clip con escala 100 %
+        fw = max(2, int(iw * fit) // 2 * 2)                 # el render lo ajusta a pares hacia abajo
+        fh = max(2, int(ih * fit) // 2 * 2)
+        if fw >= p.width and fh >= p.height:
+            return 100.0
+        need = max((p.width + 2) / fw, (p.height + 2) / fh)  # 2 px de más: el escalado también redondea a pares
+        return math.ceil(need * 10000) / 100.0
+
+    def _fill(self, clips: Iterable[TClip]) -> int:
+        from pyedit import motion
+        n = 0
+        for c in clips:
+            if c.kind not in ("video", "image") or motion.is_animated(c, "scale"):
+                continue
+            k = self.cover_scale(c)
+            if k is None:
+                continue
+            motion._set_base(c, "scale", k)
+            if not motion.is_animated(c, "pos_x"):
+                motion._set_base(c, "pos_x", 0.0)              # centrado; luego se encuadra a mano
+            if not motion.is_animated(c, "pos_y"):
+                motion._set_base(c, "pos_y", 0.0)
+            n += 1
+        return n
+
+    def fill_frame(self, clip_ids: Optional[Iterable[str]] = None) -> int:
+        """Escala los clips de video e imagen para que llenen el cuadro (los de escala animada no se tocan)."""
+        ids = set(clip_ids if clip_ids is not None else self.selection)
+        with self.transaction():
+            return self._fill([c for c in self.project.clips if c.id in ids])
+
+    def make_vertical(self, width: int = 1080, height: int = 1920, fill: bool = True) -> int:
+        """Convierte la secuencia en vertical (9:16) y, si `fill`, hace que cada clip llene el cuadro. Un solo
+        deshacer. Devuelve cuántos clips se reencuadraron."""
+        with self.transaction():
+            self.project.width, self.project.height = int(width) // 2 * 2, int(height) // 2 * 2
+            n = self._fill(list(self.project.clips)) if fill else 0
+        self.size_locked = True
+        return n
+
+    def reframe_jobs(self, clip_ids: Optional[Iterable[str]] = None) -> List[dict]:
+        """Reencuadre automático: qué hay que analizar de cada clip de video (los que sobresalen a lo ancho del
+        cuadro, como un horizontal llenando un vertical). Sin tocar nada: el análisis va en segundo plano."""
+        from pyedit import motion
+        ids = set(clip_ids if clip_ids is not None else self.selection)
+        p = self.project
+        jobs = []
+        for c in p.clips:
+            if c.id not in ids or c.kind != "video":
+                continue
+            try:
+                info = self.info(os.path.abspath(c.path))
+            except EditorError:
+                continue
+            if info.width <= 0 or info.height <= 0 or p.width <= 0:
+                continue
+            fit = min(p.width / info.width, p.height / info.height)
+            ks = motion.keys(c, "scale")
+            scale = min(v for _, v, _ in ks) if ks else motion.base_value(c, "scale")
+            wide = info.width * fit * scale / 100.0 / p.width          # ancho del clip en anchos de secuencia
+            if wide <= 1.02:
+                continue
+            jobs.append({"id": c.id, "path": os.path.abspath(c.path), "start": c.src_in,
+                         "end": c.src_in + c.duration * max(c.speed, 1e-6), "speed": max(c.speed, 1e-6),
+                         "width": info.width, "height": info.height, "wide": wide, "visible": 1.0 / wide})
+        return jobs
+
+    def apply_reframe(self, results: Dict[str, Tuple[dict, List[Tuple[float, float, str]]]]) -> int:
+        """Pone la posición X que sigue a las personas: {id: (job, [(t del archivo desde job.start, centro 0..1,
+        interpolación)])}. Un solo deshacer. Devuelve cuántos clips cambió."""
+        from pyedit import motion
+        n = 0
+        with self.transaction():
+            for cid, (job, keys) in results.items():
+                c = self.project.clip(cid)
+                if c is None or not keys:
+                    continue
+                wide = job["wide"]
+                limit = (wide - 1) / 2
+                to_pos = lambda x: max(-limit, min(limit, -(x - 0.5) * wide))      # noqa: E731
+                motion.reset_prop(c, "pos_x")
+                if len(keys) == 1:
+                    motion._set_base(c, "pos_x", to_pos(keys[0][1]))
+                else:
+                    for t, x, interp in keys:
+                        local = t / job["speed"]
+                        if local <= c.duration + 1e-6:
+                            motion.add_key(c, "pos_x", local, to_pos(x), interp)
+                n += 1
+        return n
+
     def razor(self, t: float, clip_id: str) -> None:
         with self.transaction():
             self.project.split(t, [clip_id])
@@ -486,22 +653,33 @@ class Controller:
 
     def set_speed(self, clip_id: str, speed: float, ripple: bool = False) -> None:
         """Velocidad de un clip (y su par enlazado). Con ripple, lo que viene después se acerca o se aleja."""
-        clip = self.project.clip(clip_id)
-        if clip is None:
-            return
-        old_end = clip.end
-        with self.transaction():
-            self.project.set_props(clip_id, speed=speed)
-            delta = clip.end - old_end
-            if ripple and abs(delta) > 1e-6:
-                group = self.project.expand_linked([clip_id])
-                for c in self.project.clips:
-                    if c.id not in group and c.start >= old_end - 1e-6 and not self.project.tracks[c.track].locked:
-                        c.start = max(0.0, c.start + delta)
-            elif delta > 1e-6:                                  # sin ripple: lo alargado sobrescribe lo que haya detrás
-                group = self.project.expand_linked([clip_id])
-                for g in [x for x in self.project.clips if x.id in group]:
-                    self.project._clear_range(g.track, old_end, g.end, ignore=group)
+        self.set_speeds([clip_id], speed, ripple)
+
+    def set_speeds(self, clip_ids: Sequence[str], speed: float, ripple: bool = False) -> int:
+        """La misma velocidad para varios clips (cada par enlazado cuenta una vez), en UN paso de deshacer.
+        Devuelve cuántos cambiaron."""
+        done: Set[str] = set()
+        changed = 0
+        with self.transaction("Velocidad"):
+            ordered = sorted((c for c in (self.project.clip(i) for i in clip_ids) if c is not None),
+                             key=lambda c: -c.start)        # de derecha a izquierda: el ripple no mueve lo pendiente
+            for clip in ordered:
+                if clip.id in done:
+                    continue
+                group = set(self.project.expand_linked([clip.id]))
+                done |= group
+                old_end = clip.end
+                self.project.set_props(clip.id, speed=speed)
+                delta = clip.end - old_end
+                changed += 1
+                if ripple and abs(delta) > 1e-6:
+                    for c in self.project.clips:
+                        if c.id not in group and c.start >= old_end - 1e-6 and not self.project.tracks[c.track].locked:
+                            c.start = max(0.0, c.start + delta)
+                elif delta > 1e-6:                              # sin ripple: lo alargado sobrescribe lo que haya detrás
+                    for g in [x for x in self.project.clips if x.id in group]:
+                        self.project._clear_range(g.track, old_end, g.end, ignore=group)
+        return changed
 
     def freeze_frame(self, seconds: float = 2.0) -> Optional[str]:
         """Congela el fotograma bajo el cabezal del clip de video seleccionado (o el de arriba) durante `seconds`."""
@@ -544,6 +722,131 @@ class Controller:
         self.select([cid])
         return cid
 
+    # ---- capa de ajuste --------------------------------------------------
+
+    def add_adjustment_layer(self, start: Optional[float] = None, duration: Optional[float] = None) -> str:
+        """Capa de ajuste en la primera pista de video libre por encima de lo que se ve en ese tramo (si no hay, una
+        nueva arriba). Por defecto cubre lo marcado con I y O o, si no hay marcas, 5 s desde el cabezal."""
+        p = self.project
+        if start is None and duration is None and p.seq_in is not None and p.seq_out is not None \
+                and p.seq_out - p.seq_in > EPS:
+            start, duration = p.seq_in, p.seq_out - p.seq_in
+        t0 = self.playhead if start is None else max(0.0, start)
+        dur = ADJUST_DEFAULT_DURATION if duration is None or duration <= EPS else duration
+        t1 = t0 + dur
+        with self.transaction("Añadir capa de ajuste"):
+            vids = p.track_indices("video")
+            busy = [c.track for c in p.clips if p.tracks[c.track].kind == "video"
+                    and c.start < t1 - EPS and c.end > t0 + EPS]
+            above = [i for i in vids if not busy or i > max(busy)]
+            track = p._free_track("video", above, t0, t1) if above else p.add_track("video")
+            if busy and track <= max(busy):
+                track = p.add_track("video")
+            clip = TClip(id=new_id(), kind=ADJUST, track=track, start=t0, src_out=dur, name="Capa de ajuste")
+            p.clips.append(clip)
+        self.select([clip.id])
+        return clip.id
+
+    # ---- secuencias anidadas ---------------------------------------------
+
+    @property
+    def in_nest(self) -> bool:
+        return bool(self._nest_stack)
+
+    def sequence_path(self) -> List[str]:
+        """Nombres desde la secuencia principal hasta la que se está editando («Principal › Escena 1»)."""
+        names = [e["parent"].name for e in self._nest_stack] + [self.project.name]
+        return names if self._nest_stack else [self.project.name]
+
+    def root_project(self) -> Project:
+        """La secuencia principal con lo que se esté editando dentro de una anidada ya guardado en ella (para
+        guardar el proyecto, las copias automáticas y exportar)."""
+        if not self._nest_stack:
+            return self.project
+        self._sync_nests()
+        return self._nest_stack[0]["parent"]
+
+    def _sync_nests(self) -> None:
+        """Escribe cada secuencia abierta en su sitio de Project.sequences (el diccionario es compartido)."""
+        child = self.project
+        for entry in reversed(self._nest_stack):
+            data = self.project.sequences.get(entry["id"], {})
+            child_data = child.sequence_data(data.get("origin"))
+            self.project.sequences[entry["id"]] = child_data
+            length = child.duration
+            for c in entry["parent"].clips:
+                if c.kind in NESTED and c.nest == entry["id"]:
+                    c.src_len = length
+            child = entry["parent"]
+
+    def nest_selection(self, name: str = "") -> List[str]:
+        """Anidar lo seleccionado (un solo paso de deshacer; Ctrl+Z lo devuelve todo como estaba)."""
+        ids = sorted(self.project.expand_linked(self.selection))
+        if not ids:
+            raise EditorError("Selecciona los clips que quieres anidar.")
+        with self.transaction("Anidar"):
+            new = self.project.nest_clips(ids, name)
+        self.select(new)
+        return new
+
+    def unnest_clip(self, clip_id: str) -> List[str]:
+        """Desanidar: los clips de dentro vuelven a sus pistas y a su sitio (un solo paso de deshacer)."""
+        with self.transaction("Desanidar"):
+            back = self.project.unnest(clip_id)
+            if not self._nest_stack:
+                self.project.prune_sequences()
+        self.select(back)
+        return back
+
+    def open_nest(self, clip_id: str) -> bool:
+        """Entra a editar la secuencia anidada del clip. La de fuera queda guardada con su historial; al volver,
+        lo hecho dentro es UN paso de deshacer de la de fuera («Editar secuencia anidada»)."""
+        clip = self.project.clip(clip_id)
+        if clip is None or clip.kind not in NESTED or clip.nest not in self.project.sequences:
+            return False
+        parent = self.project
+        child = parent.sequence(clip.nest)
+        self._nest_stack.append({
+            "id": clip.nest, "parent": parent, "before": self.snapshot(),
+            "undo": (self._undo, self._redo, self._undo_labels, self._redo_labels),
+            "selection": set(self.selection), "playhead": self.playhead,
+            "offset": clip.start - clip.src_in / max(clip.speed, EPS)})
+        self.project = child
+        self._undo, self._redo, self._undo_labels, self._redo_labels = [], [], [], []
+        self.selection = set()
+        self.gap = None
+        inner = clip.src_in + max(0.0, self.playhead - clip.start) * clip.speed
+        self.playhead = min(max(0.0, inner), child.duration)
+        self.notify("sequence")
+        self.notify("project")
+        self.notify("playhead")
+        return True
+
+    def close_nest(self) -> bool:
+        """Vuelve a la secuencia de fuera."""
+        if not self._nest_stack:
+            return False
+        self._sync_nests()
+        entry = self._nest_stack.pop()
+        parent = entry["parent"]
+        changed = bool(self._undo) or bool(self._redo)
+        self.project = parent
+        self._undo, self._redo, self._undo_labels, self._redo_labels = entry["undo"]
+        if changed and self.snapshot() != entry["before"]:
+            self._push_undo(entry["before"], "Editar secuencia anidada")
+            self.dirty = True
+        self.selection = {i for i in entry["selection"] if parent.clip(i) is not None}
+        self.gap = None
+        self.playhead = entry["playhead"]
+        self.notify("sequence")
+        self.notify("project")
+        self.notify("playhead")
+        return True
+
+    def close_all_nests(self) -> None:
+        while self._nest_stack:
+            self.close_nest()
+
     def import_srt(self, path: str, size: int = 44) -> int:
         """Convierte un .srt o .vtt en clips de texto (abajo, en la pista V3). Devuelve cuántos."""
         from pyedit.srt import load_subtitles
@@ -553,14 +856,117 @@ class Controller:
             raise EditorError(f"No pude leer el archivo de subtítulos: {exc}") from exc
         if not cues:
             raise EditorError("El archivo no tiene subtítulos válidos (.srt o .vtt).")
+        return self.add_subtitles(cues, size)
+
+    def add_subtitles(self, cues, size: int = 44, position: str = "bottom", anim: Optional[dict] = None) -> int:
+        """Coloca subtítulos [(inicio, fin, texto)] como clips de texto en la pista V3 (un solo deshacer).
+        `anim`: animación de EasyCap para cada subtítulo (ver pyedit.easycap.text_anim)."""
         vids = self.project.track_indices("video")
         track = vids[2] if len(vids) > 2 else vids[-1]
         with self.transaction():
             for start, end, text in cues:
                 cid = self.project.add_text(start, end - start, text, track)
-                self.project.set_props(cid, position="bottom", size=size,
+                self.project.set_props(cid, position=position, size=size,
                                        name=text.split("\n")[0][:28])
+                if anim:
+                    self.project.set_props(cid, anim=anim)
         return len(cues)
+
+    # ---- EasyCap y EasyCut (las herramientas Easy del mismo autor, nativas) ----
+
+    def apply_easycap(self, pop: float = 0.2, fade_out: bool = True,
+                      clip_ids: Optional[Iterable[str]] = None) -> Tuple[int, int]:
+        """Animación «pop» en los clips (textos, video e imagen). Devuelve (animados, omitidos: audio)."""
+        from pyedit import easycap
+        done = skipped = 0
+        with self.transaction():
+            for cid in list(clip_ids if clip_ids is not None else self.selection):
+                c = self.project.clip(cid)
+                if c is None:
+                    continue
+                if c.kind == "text":
+                    c.anim = easycap.text_anim(pop, fade_out)
+                    done += 1
+                elif easycap.animate_clip(c, pop, fade_out):
+                    done += 1
+                else:
+                    skipped += 1
+        return done, skipped
+
+    def remove_easycap(self, clip_ids: Optional[Iterable[str]] = None) -> int:
+        """Quita la animación: en textos, la de EasyCap; en video e imagen, los keyframes de escala y opacidad."""
+        from pyedit import motion
+        n = 0
+        with self.transaction():
+            for cid in list(clip_ids if clip_ids is not None else self.selection):
+                c = self.project.clip(cid)
+                if c is None:
+                    continue
+                if c.kind == "text" and c.anim:
+                    c.anim = {}
+                    n += 1
+                elif c.kind in ("video", "image") and (motion.is_animated(c, "scale")
+                                                       or motion.is_animated(c, "opacity")):
+                    motion.reset_prop(c, "scale")
+                    motion.reset_prop(c, "opacity")
+                    n += 1
+        return n
+
+    def build_montage(self, items, zoom: str = "alt", transition: float = 0.2,
+                      start: Optional[float] = None) -> List[str]:
+        """EasyCut: pone uno detrás de otro los trozos que el plan conserva (ver pyedit.easycut), al final de la
+        secuencia, con zoom y disolvencias. Un solo paso de deshacer. Devuelve los ids de los clips de imagen."""
+        from pyedit import easycut, motion
+        from .studio_state import target_track
+        t = self.project.duration if start is None else max(0.0, start)
+        visual: List[str] = []
+        with self.transaction():
+            for m in items:
+                info = None if is_image(m.path) else self.info(m.path)
+                if (self.auto_sequence and not self.size_locked and info is not None and not self.project.clips
+                        and info.has_video):
+                    self._adopt_sequence(info)
+                self.add_media([m.path])
+                track = target_track(self.project, m.path, True if info is None else info.has_video)
+                for a, b in m.segments:
+                    ids = self.project.insert_media(m.path, info, track, t, a, b)
+                    visual += [i for i in ids if self.project.clip(i).kind in ("video", "image")]
+                    t += b - a
+            for k, cid in enumerate(visual):
+                c = self.project.clip(cid)
+                base = motion.base_value(c, "scale")
+                if zoom == "alt" and k % 2 == 1:
+                    motion._set_base(c, "scale", base * easycut.ZOOM_ALT)
+                elif zoom == "push":
+                    a, b = (base, base * easycut.ZOOM_PUSH) if k % 2 == 0 else (base * easycut.ZOOM_PUSH, base)
+                    motion.add_key(c, "scale", 0.0, a, "linear")
+                    motion.add_key(c, "scale", max(0.0, c.duration - 0.04), b, "linear")
+            if transition > 0:
+                for cid in visual[1:]:
+                    self.project.set_transition(cid, "in", "dissolve", transition)
+        self.select(visual)
+        return visual
+
+    def place_highlights(self, path: str, windows: Sequence[Tuple[float, float, str]],
+                         gap: float = 1.0) -> List[str]:
+        """Cat Clipper: pone los momentos elegidos (inicio, fin, título) al final de la secuencia, uno detrás de otro
+        con `gap` segundos entre ellos y un marcador con el título en cada uno. Un solo paso de deshacer."""
+        from .studio_state import target_track
+        info = self.info(path)
+        t = self.project.duration + (gap if self.project.clips else 0.0)
+        placed: List[str] = []
+        with self.transaction():
+            if self.auto_sequence and not self.size_locked and not self.project.clips and info.has_video:
+                self._adopt_sequence(info)
+            self.add_media([path])
+            track = target_track(self.project, path, info.has_video)
+            for a, b, title in windows:
+                placed += self.project.insert_media(path, info, track, t, a, b)
+                self.project.add_marker(t, title, "naranja",
+                                        f"Cat Clipper · {a:.1f}-{b:.1f} s del directo", b - a)
+                t += (b - a) + gap
+        self.select(placed)
+        return placed
 
     def import_timeline_items(self, items: List[dict], search_dirs: Optional[List[str]] = None) -> Tuple[int, List[str]]:
         """Coloca en la secuencia los elementos de un EDL / OTIO (ver pyedit.interchange). Un solo paso de deshacer.
@@ -633,6 +1039,8 @@ class Controller:
     def toggle_track(self, index: int, flag: str) -> None:
         if flag not in ("enabled", "locked", "solo", "sync_lock", "target"):
             raise ValueError(flag)
+        if flag == "solo" and self.project.tracks[index].kind != "audio":
+            return                                          # el solo es de las pistas de audio
         with self.transaction():
             track = self.project.tracks[index]
             setattr(track, flag, not getattr(track, flag))
@@ -652,6 +1060,19 @@ class Controller:
         with self.transaction():
             self.project.rename_track(index, name)
 
+    def nudge(self, frames: int) -> bool:
+        """Alt + flechas: mueve los clips seleccionados unos fotogramas (sobrescribe lo que pisen, como arrastrar).
+        Los de pistas bloqueadas no se mueven. False si no había nada que mover."""
+        clips = [c for c in self.selected_clips() if not self.project.tracks[c.track].locked]
+        if not clips or not frames:
+            return False
+        ids = {c.id for c in clips}
+        first = self.inspected_clip()
+        primary = first.id if first is not None and first.id in ids else clips[0].id
+        with self.transaction():
+            dt, _ = self.project.move(ids, frames / max(1.0, self.project.fps), 0, primary)
+        return abs(dt) > 1e-9
+
     def copy_selection(self) -> None:
         clips = self.selected_clips()
         if not clips:
@@ -668,9 +1089,15 @@ class Controller:
             return []
         links: Dict[str, str] = {}
         new_ids: List[str] = []
+        inside = {e["id"] for e in self._nest_stack}         # secuencias abiertas: no pueden quedar dentro de sí mismas
         with self.transaction():
             for data, offset in self._clipboard:
                 c = TClip(**data)
+                if c.kind in NESTED:
+                    if c.nest not in self.project.sequences:
+                        continue                                  # de otro proyecto: su secuencia no está aquí
+                    if inside & self.project.nested_ids(c.nest):
+                        raise EditorError("No se puede pegar una secuencia anidada dentro de sí misma.")
                 c.id = new_id()
                 c.start = self.playhead + offset
                 if c.link:
@@ -881,6 +1308,7 @@ class Controller:
     # ---- proyecto: nuevo / abrir / guardar ----------------------------------
 
     def _reset(self, project: Project, path: Optional[str]) -> None:
+        self._nest_stack = []
         self.project = project
         self.path = path
         self.selection = set()
@@ -905,7 +1333,7 @@ class Controller:
         path = path or self.path
         if not path:
             raise EditorError("El proyecto no tiene ruta: usa Guardar como.")
-        self.project.save(path)
+        self.root_project().save(path)
         self.path = os.path.abspath(path)
         self.dirty = False
         self.notify("title")

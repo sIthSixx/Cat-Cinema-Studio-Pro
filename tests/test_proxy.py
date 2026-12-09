@@ -110,6 +110,25 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual(len(self.calls), 1)
         self.assertIn("h264_nvenc", self.calls[0])
 
+    def test_amd_and_intel_cards_make_proxies_too(self):
+        amd = hw.HardwareProfile(working={"h264_amf": True}, hwaccels=["d3d11va"], families=["amf"],
+                                 adapters=[hw.Adapter("AMD Radeon RX 7600", "amd", 8176, 0)])
+        m = px.ProxyManager(os.path.join(self.tmp.name, "pa"), 540, profile=lambda: amd,
+                            runner=lambda cmd: (self.calls.append(cmd), Path(cmd[-1]).write_bytes(b"p"),
+                                                SimpleNamespace(returncode=0, stderr=""))[-1])
+        m.request(self.src)
+        self.assertTrue(wait_until(lambda: m.state(self.src) == px.READY))
+        cmd = self.calls[0]
+        self.assertEqual(cmd[cmd.index("-c:v") + 1], "h264_amf")
+        self.assertEqual(cmd[cmd.index("-hwaccel") + 1:cmd.index("-hwaccel") + 4], ["d3d11va", "-hwaccel_device", "0"])
+        qsv = px.build_proxy_command("in.mp4", "out.mp4", 540, gpu=True, encoder="h264_qsv",
+                                     hwaccel=["-hwaccel", "d3d11va", "-hwaccel_device", "1"])
+        self.assertEqual(qsv[qsv.index("-c:v") + 1], "h264_qsv")
+        self.assertTrue(qsv[qsv.index("-vf") + 1].endswith("format=nv12"))       # Quick Sync solo recibe NV12
+        self.assertIn("-bf", qsv)
+        bare = px.build_proxy_command("in.mp4", "out.mp4", 540, gpu=True, encoder="h264_amf", hwaccel=[])
+        self.assertNotIn("-hwaccel", bare)                                         # codifica en GPU, decodifica en CPU
+
     def test_failure_is_reported_and_can_be_retried(self):
         m = self.manager(fail_all=True)
         m.request(self.src)

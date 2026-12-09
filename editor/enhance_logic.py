@@ -33,7 +33,8 @@ BUILTIN_PRESETS: Dict[str, Dict[str, Any]] = {
 
 
 class ExportPresetStore:
-    """Presets de exportación guardados por el usuario en un JSON ({nombre: {quality, enhance, container?}})."""
+    """Presets de exportación guardados por el usuario en un JSON
+    ({nombre: {quality, enhance, container?, rate?, audio?}}; audio = {kbps, rate, channels, bits})."""
 
     def __init__(self, path: str):
         self.path = path
@@ -57,9 +58,21 @@ class ExportPresetStore:
             return None
         quality = raw.get("quality") if raw.get("quality") in QUALITY_PRESETS else DEFAULT_PRESET
         enhance = EnhanceSettings.from_dict(raw.get("enhance")).to_dict()
-        return {"quality": quality, "enhance": enhance, "container": raw.get("container", "")}
+        rate = raw.get("rate") if isinstance(raw.get("rate"), dict) else None
+        audio: Dict[str, int] = {}
+        if isinstance(raw.get("audio"), dict):
+            for key in ("kbps", "rate", "channels", "bits"):
+                try:
+                    value = int(raw["audio"].get(key) or 0)
+                except (TypeError, ValueError):
+                    value = 0
+                if value:
+                    audio[key] = value
+        return {"quality": quality, "enhance": enhance, "container": raw.get("container", ""), "rate": rate,
+                "audio": audio}
 
-    def save(self, name: str, quality: str, enhance: EnhanceSettings, container: str = "") -> str:
+    def save(self, name: str, quality: str, enhance: EnhanceSettings, container: str = "",
+             rate: Optional[Dict[str, Any]] = None, audio: Optional[Dict[str, int]] = None) -> str:
         """Guarda (o reemplaza) un preset de usuario. Devuelve el nombre final; ValueError si no es válido."""
         name = re.sub(r"\s+", " ", (name or "")).strip()
         if not name:
@@ -68,6 +81,11 @@ class ExportPresetStore:
             raise ValueError("Ese nombre es de un preset de fábrica: elige otro.")
         data = self._user()
         data[name] = {"quality": quality, "enhance": enhance.to_dict(), "container": container}
+        if rate:
+            data[name]["rate"] = dict(rate)
+        audio = {k: int(v) for k, v in (audio or {}).items() if v}
+        if audio:
+            data[name]["audio"] = audio
         write_json_atomic(self.path, data)
         return name
 
@@ -119,7 +137,7 @@ def store_global_prefs(settings, es: EnhanceSettings) -> None:
 
 
 def weight_folders(settings, data_dir: str) -> List[str]:
-    """Dónde buscar los modelos (.pth): la carpeta elegida en Ajustes, la de datos del usuario y la del programa."""
+    """Carpetas extra de modelos (.onnx) además de los de Cat AI: la elegida en Ajustes, la de datos y la del programa."""
     chosen = str(settings.get("enhance_weights_dir", "") or "").strip()
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     return [f for f in (chosen, os.path.join(data_dir, "weights"), os.path.join(here, "weights")) if f]
@@ -138,10 +156,9 @@ def environment_text(es: EnhanceSettings) -> str:
         return ("✔ Motor clásico listo (no necesita GPU)." if env["classic_ok"]
                 else "✖ Falta algo para el motor clásico:\n" + "\n".join(env["messages"]))
     if env["ai_ok"]:
-        status = models.model_status(es.profile, 2.0)
-        extra = "" if status["present"] else (f"\nEl modelo «{status['file']}» no está en tus carpetas de pesos: "
-                                              "se descargará la primera vez (necesita internet).")
-        return f"✔ IA lista: {env['gpu_name']} ({env['vram_gb']} GB de VRAM)." + extra
+        where = ("en la tarjeta gráfica" if env["gpu"] else
+                 "en el procesador (no hay tarjeta gráfica compatible: irá más lento)")
+        return f"✔ IA de Cat AI lista, {where}."
     return "✖ La IA no está disponible todavía:\n" + "\n".join(env["messages"])
 
 

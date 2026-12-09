@@ -32,7 +32,7 @@ def drag_pixmap(text: str, fill: str, text_color: str) -> QPixmap:
     return pix
 
 
-def start_drag(source: QWidget, payload: DragPayload, fill: str = "#f5c400", text_color: str = "#0b0b0c") -> None:
+def start_drag(source: QWidget, payload: DragPayload, fill: str = "#9b6bff", text_color: str = "#ffffff") -> None:
     """Empieza un arrastre del medio (con su modo y rango). También lleva la URL del archivo por si se suelta fuera."""
     mime = QMimeData()
     mime.setData(DRAG_MIME, QByteArray(payload.to_bytes()))

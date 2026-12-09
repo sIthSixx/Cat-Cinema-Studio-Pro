@@ -30,7 +30,7 @@ class Presets(unittest.TestCase):
 
     def test_save_load_delete_round_trip(self):
         es = EnhanceSettings(enabled=True, engine="classic", target="2K", sharp=33).normalized()
-        name = self.store.save("  Mi   preset  ", "Alta calidad (H.264)", es, "CAT (.cat) — formato propio de Cat Cinema")
+        name = self.store.save("  Mi   preset  ", "Alta calidad (H.264)", es, "MKV (.mkv) — Matroska")
         self.assertEqual(name, "Mi preset")
         got = self.store.get("Mi preset")
         self.assertEqual(got["enhance"]["sharp"], 33)
@@ -84,8 +84,8 @@ class GlobalPrefs(unittest.TestCase):
             try:
                 self.assertEqual(folders[0], os.path.join(d, "mis_pesos"))
                 Path(d, "mis_pesos").mkdir()
-                Path(d, "mis_pesos", "RealESRGAN_x4plus.pth").write_bytes(b"x")
-                self.assertIsNotNone(models.local_model_path("RealESRGAN_x4plus.pth"))
+                Path(d, "mis_pesos", "mi_modelo.onnx").write_bytes(b"x")
+                self.assertIsNotNone(models.local_model_path("mi_modelo.onnx"))
             finally:
                 models.set_weight_folders([])
 
@@ -135,9 +135,9 @@ class LastLook(unittest.TestCase):
             self.assertEqual((es.target, es.sharp, es.grain), ("2K", 44, 9))
             self.assertFalse(es.enabled)
 
-    def test_classic_environment_does_not_import_torch(self):
+    def test_classic_environment_does_not_load_ai(self):
         import sys as _s
-        was = "torch" in _s.modules
+        was = {m: m in _s.modules for m in ("torch", "onnxruntime")}
         env = models.environment(check_ai=False)
         self.assertTrue(env["classic_ok"])
-        self.assertEqual(("torch" in _s.modules), was)
+        self.assertEqual({m: m in _s.modules for m in was}, was)

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import List, Optional, Tuple
 
 from pyedit import catcolor, effects
 from pyedit.project import CLIP_LABELS, Project, TClip
@@ -168,6 +168,9 @@ def clip_info(project: Project, clip: TClip) -> List[Tuple[str, str]]:
     return rows
 
 
+from .props_logic import _channels, _codec  # noqa: E402
+
+
 def media_info(project: Project, path: str, info) -> List[Tuple[str, str]]:
     rows = [("Nombre", os.path.basename(path)), ("Archivo", path)]
     if info is not None:
@@ -177,8 +180,15 @@ def media_info(project: Project, path: str, info) -> List[Tuple[str, str]]:
         if info.has_audio:
             kinds.append("audio")
         rows.append(("Contiene", " + ".join(kinds) or "—"))
+        rows.append(("Formato", os.path.splitext(path)[1][1:].upper() or "—"))
         if info.has_video:
             rows += [("Resolución", f"{info.width}×{info.height}"), ("Fotogramas", f"{info.fps:g} fps")]
+            if getattr(info, "vcodec", ""):
+                rows.append(("Video", _codec(info.vcodec)))
+        if info.has_audio and getattr(info, "acodec", ""):
+            extra = [x for x in (f"{info.sample_rate / 1000:g} kHz" if info.sample_rate else "",
+                                 _channels(info.channels)) if x]
+            rows.append(("Audio", " · ".join([_codec(info.acodec)] + extra)))
         rows.append(("Duración", _tc(project, info.duration)))
     try:
         rows.append(("Tamaño", f"{os.path.getsize(path) / 1_048_576:.1f} MB"))

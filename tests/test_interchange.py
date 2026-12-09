@@ -9,6 +9,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+BS = chr(92)                 # barra invertida (rutas de Windows)
+
 from editor.controller import Controller  # noqa: E402
 from pyedit import Project, interchange as ix  # noqa: E402
 from pyedit.project import TClip  # noqa: E402
@@ -98,7 +100,8 @@ class OtioTest(unittest.TestCase):
         clip = tracks[0]["children"][0]
         self.assertEqual(clip["source_range"]["start_time"]["value"], 50.0)
         self.assertEqual(clip["source_range"]["duration"]["value"], 100.0)
-        self.assertTrue(clip["media_references"]["DEFAULT_MEDIA"]["target_url"].startswith("file:///media/clip%20uno"))
+        url = clip["media_references"]["DEFAULT_MEDIA"]["target_url"]
+        self.assertTrue(url.startswith("file:///") and "/media/clip%20uno" in url, url)     # en Windows lleva la unidad
         self.assertEqual(tracks[0]["children"][4]["effects"][0]["time_scalar"], 2.0)
         self.assertEqual(len(doc["tracks"]["markers"]), 1)
         json.dumps(doc)
@@ -108,7 +111,7 @@ class OtioTest(unittest.TestCase):
         items = ix.from_otio(json.loads(json.dumps(ix.to_otio(p))))
         video = [i for i in items if i["kind"] == "video"]
         self.assertEqual([(i["start"], i["dur"]) for i in video], [(0.0, 4.0), (4.0, 3.0), (9.0, 1.0)])
-        self.assertEqual(video[0]["path"], "/media/clip uno.mp4")
+        self.assertEqual(video[0]["path"], os.path.abspath("/media/clip uno.mp4"))
         self.assertEqual(video[0]["src_in"], 2.0)
         self.assertEqual(video[1]["dissolve"], 0.48)
         self.assertEqual(video[2]["speed"], 2.0)
@@ -121,7 +124,7 @@ class OtioTest(unittest.TestCase):
             ix.from_otio("[]")
 
     def test_windows_url(self):
-        self.assertEqual(ix._path_of("file:///C:/Videos/a%20b.mp4"), "C:/Videos/a b.mp4")
+        self.assertEqual(ix._path_of("file:///C:/Videos/a%20b.mp4").replace(BS, "/"), "C:/Videos/a b.mp4")
 
 
 class XmlTest(unittest.TestCase):

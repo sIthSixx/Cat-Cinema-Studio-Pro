@@ -84,6 +84,21 @@ def safe_rects(x: float, y: float, w: float, h: float) -> List[Tuple[float, floa
     return out
 
 
+# Zonas que tapa la interfaz de las aplicaciones de videos cortos verticales (fracciones de la imagen): barra de
+# arriba, botones de la derecha y descripción/navegación de abajo. Son orientativas y comunes a todas: lo importante
+# (caras, textos) debe quedar fuera de ellas.
+APP_ZONES = ((0.0, 0.0, 1.0, 0.07),            # arriba
+             (0.86, 0.42, 0.14, 0.36),         # botones a la derecha
+             (0.0, 0.78, 1.0, 0.22))           # descripción, música y navegación abajo
+
+
+def app_zones(x: float, y: float, w: float, h: float) -> List[Tuple[float, float, float, float]]:
+    """Rectángulos de APP_ZONES dentro de la imagen; vacío si la imagen no es vertical."""
+    if w <= 0 or h <= w * 1.2:
+        return []
+    return [(x + fx * w, y + fy * h, fw * w, fh * h) for fx, fy, fw, fh in APP_ZONES]
+
+
 def loop_range(duration: float, seq_in: Optional[float], seq_out: Optional[float]) -> Tuple[float, float]:
     """Tramo que se repite en bucle: lo marcado con I/O, o toda la secuencia."""
     a = 0.0 if seq_in is None else max(0.0, seq_in)
@@ -93,9 +108,9 @@ def loop_range(duration: float, seq_in: Optional[float], seq_out: Optional[float
     return a, b
 
 
-def still_width(stage_width: int, factor: float) -> int:
-    """Ancho (px) del fotograma exacto según la resolución de reproducción elegida."""
-    return max(160, int(max(320, min(1280, stage_width)) * factor))
+def still_width(stage_width: int, factor: float, cap: int = 1280) -> int:
+    """Ancho (px) del fotograma exacto según la resolución de reproducción elegida; `cap` depende del equipo."""
+    return max(160, int(max(320, min(cap, stage_width)) * factor))
 
 
 class FrameCache:

@@ -15,13 +15,13 @@ from __future__ import annotations
 
 import colorsys
 import logging
-import math
 import subprocess
 import uuid
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
-from .core import NO_WINDOW, _bin
+from .core import NO_WINDOW, _bin, _fpath
+from .kinds import PICTURE, SOUND
 
 log = logging.getLogger(__name__)
 
@@ -38,7 +38,7 @@ class Param:
     lo: float = 0.0
     hi: float = 1.0
     step: float = 0.01
-    kind: str = "float"            # float | int | bool | color | choice | curve | wheel
+    kind: str = "float"            # float | int | bool | color | choice | curve | wheel | text (interno, sin control)
     unit: str = ""
     choices: Tuple[Tuple[str, str], ...] = ()      # (valor, etiqueta) para kind == "choice"
     group: str = ""                # subtítulo dentro del efecto (secciones de Cat Color)
@@ -52,6 +52,8 @@ class Ctx:
     fps: str = "30"
     dur: float = 1.0
     scale: float = 1.0
+    src_in: float = 0.0             # segundo del archivo donde empieza el clip (máscaras ligadas al archivo)
+    speed: float = 1.0
 
 
 @dataclass
@@ -62,7 +64,24 @@ class Blend:
     items: list
 
 
-Item = Union[str, Blend]
+@dataclass
+class AlphaOp:
+    """Filtros que se aplican SOLO al canal alfa (en gris): ampliar/contraer y suavizar el borde de una clave.
+    show=True deja ver ese alfa como imagen en blanco y negro (para revisar la máscara)."""
+    items: list
+    show: bool = False
+
+
+@dataclass
+class AlphaMul:
+    """Multiplica el alfa por una máscara en gris que genera `source` (una cadena de filtros sin entrada, p. ej.
+    `movie=…`). La máscara se estira al tamaño de la imagen y luego pasa por `post` (ampliar, suavizar, invertir)."""
+    source: str
+    post: list
+    show: bool = False
+
+
+Item = Union[str, Blend, AlphaOp, AlphaMul]
 
 
 @dataclass(frozen=True)
@@ -115,12 +134,12 @@ def categories(media: str) -> List[Tuple[str, List[EffectDef]]]:
 
 
 def media_of_clip(kind: str) -> str:
-    return "audio" if kind == "audio" else "video"
+    return "audio" if kind in SOUND else "video"
 
 
 def supports(kind: str) -> bool:
     """¿El clip admite efectos? (los textos no)."""
-    return kind in ("video", "image", "audio")
+    return kind in PICTURE or kind in SOUND
 
 
 # --------------------------------------------------------------------------
@@ -187,6 +206,8 @@ def clamp_value(p: Param, value: Any) -> Any:
     if p.kind == "wheel":
         h, a = value
         return [float(h) % 360.0, min(max(float(a), 0.0), 1.0)]
+    if p.kind == "text":
+        return str(value)
     raise ValueError(f"Tipo de parámetro desconocido: {p.kind}")
 
 
@@ -227,6 +248,20 @@ def is_default(entry: dict) -> bool:
 _FILTERS: Optional[set] = None
 
 
+def parse_filters(text: str) -> set:
+    """Nombres de filtros de la salida de `ffmpeg -filters`.
+
+    Cada filtro es «banderas nombre entradas->salidas descripción». Las banderas eran 3 letras («TSC») hasta
+    FFmpeg 8 y son 2 («TS») desde FFmpeg 9, así que no se miran: basta con que la tercera columna tenga «->».
+    La leyenda («T.. = Timeline support») no la tiene y queda fuera."""
+    names = set()
+    for line in (text or "").splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and "->" in parts[2]:
+            names.add(parts[1])
+    return names
+
+
 def available_filters() -> Optional[set]:
     """Nombres de filtros del FFmpeg instalado (None si no se pudo consultar: entonces se asume que están todos)."""
     global _FILTERS
@@ -234,12 +269,7 @@ def available_filters() -> Optional[set]:
         try:
             out = subprocess.run([_bin("ffmpeg"), "-hide_banner", "-filters"], capture_output=True, text=True,
                                  encoding="utf-8", errors="replace", timeout=20, **NO_WINDOW).stdout
-            names = set()
-            for line in out.splitlines():
-                parts = line.split()
-                if len(parts) >= 3 and len(parts[0]) == 3 and parts[0][0] in ".T" and parts[0][1] in ".S":
-                    names.add(parts[1])
-            _FILTERS = names or set()
+            _FILTERS = parse_filters(out)
         except Exception:                                   # noqa: BLE001 - sin ffmpeg no hay nada que comprobar
             _FILTERS = set()
     return _FILTERS or None
@@ -318,6 +348,38 @@ def _chain(items: List[Item], cur: str, namer: _Namer, parts: List[str]) -> str:
             seg.append(it)
             continue
         flush()
+        if isinstance(it, AlphaOp):
+            out = f"[{namer('q')}]"
+            body = ",".join(["alphaextract", *it.items])
+            if it.show:
+                parts.append(f"{cur}format=yuva420p,{body},format=yuva420p{out}")
+            else:
+                a, m = f"[{namer('a')}]", f"[{namer('k')}]"
+                b = f"[{namer('b')}]"
+                parts.append(f"{cur}format=yuva420p,split{a}{b}")
+                parts.append(f"{a}{body}{m}")
+                parts.append(f"{b}{m}alphamerge{out}")
+            cur = out
+            continue
+        if isinstance(it, AlphaMul):
+            out = f"[{namer('q')}]"
+            a, x, g, g2, x2, gp, m = (f"[{namer(h)}]" for h in ("a", "x", "g", "g", "x", "g", "k"))
+            if it.show:
+                parts.append(f"{cur}format=yuva420p,alphaextract{x}")
+            else:
+                b = f"[{namer('b')}]"
+                parts.append(f"{cur}format=yuva420p,split{a}{b}")
+                parts.append(f"{a}alphaextract{x}")
+            parts.append(f"{it.source}{g}")
+            parts.append(f"{g}{x}scale2ref=flags=bilinear{g2}{x2}")
+            parts.append(f"{g2}{','.join(['format=gray', *it.post])}{gp}")
+            if it.show:
+                parts.append(f"{x2}{gp}blend=all_mode=multiply:shortest=1,format=yuva420p{out}")
+            else:
+                parts.append(f"{x2}{gp}blend=all_mode=multiply:shortest=1{m}")
+                parts.append(f"{b}{m}alphamerge{out}")
+            cur = out
+            continue
         a, b, bo, out = f"[{namer('a')}]", f"[{namer('b')}]", None, f"[{namer('m')}]"
         op = _f(min(max(it.opacity, 0.0), 1.0))
         if it.mode == "normal":
@@ -364,22 +426,25 @@ def active_entries(clip) -> List[Tuple[dict, EffectDef]]:
 
 
 def has_video_effects(clip) -> bool:
-    return clip.kind in ("video", "image") and bool(active_entries(clip))
+    return clip.kind in PICTURE and bool(active_entries(clip))
 
 
 def makes_alpha(clip) -> bool:
-    return clip.kind in ("video", "image") and any(d.alpha for _, d in active_entries(clip))
+    return clip.kind in PICTURE and any(d.alpha for _, d in active_entries(clip))
 
 
 def video_chain(clip, label_in: str, tag: str, ctx: Ctx) -> Tuple[List[str], str]:
     """Partes del filter_complex con los efectos de video del clip. Devuelve (partes, etiqueta de salida)."""
     entries = active_entries(clip)
-    if not entries or clip.kind not in ("video", "image"):
+    if not entries or clip.kind not in PICTURE:
         return [], label_in
     namer = _Namer(f"fx{tag}_")
     parts: List[str] = []
     cur = label_in
     alpha_live = False
+    import dataclasses
+    ctx = dataclasses.replace(ctx, src_in=float(getattr(clip, "src_in", 0.0) or 0.0),
+                              speed=float(getattr(clip, "speed", 1.0) or 1.0))
     for entry, defn in entries:
         items = defn.build(resolved(entry), ctx)
         if not items:
@@ -395,7 +460,7 @@ def video_chain(clip, label_in: str, tag: str, ctx: Ctx) -> Tuple[List[str], str
 
 def audio_filters(clip, ctx: Optional[Ctx] = None) -> List[str]:
     """Filtros de audio del clip, en orden (cadena lineal)."""
-    if clip.kind != "audio":
+    if clip.kind not in SOUND:
         return []
     out: List[str] = []
     ctx = ctx or Ctx()
@@ -557,13 +622,52 @@ def _chroma_key(p, c):
     col = _hex(p["color"])
     out: List[Item] = []
     hue = _hue_of(p["color"])
-    if p["despill"] > 0:
+    name = "chromakey" if p["mode"] == "chroma" else "colorkey"
+    out.append(f"{name}=color={col}:similarity={_f(p['similarity'], 3)}:blend={_f(p['blend'], 3)}")
+    if p["despill"] > 0:                                   # DESPUÉS de la clave: si no, cambia el fondo y ya no coincide
         kind = "green" if 70 <= hue <= 170 else "blue" if 190 <= hue <= 280 else ""
         if kind:
             out.append(f"despill=type={kind}:mix={_f(p['despill'])}")
-    name = "chromakey" if p["mode"] == "chroma" else "colorkey"
-    out.append(f"{name}=color={col}:similarity={_f(p['similarity'])}:blend={_f(p['blend'])}")
+    refine = _matte_refine(p.get("choke", 0.0), p.get("soften", 0.0), False, c)
+    if refine or p.get("view") == "matte":
+        out.append(AlphaOp(refine, show=p.get("view") == "matte"))
     return out
+
+
+def _matte_refine(expand: float, feather: float, invert: bool, c: Ctx) -> List[str]:
+    """Ampliar (+) o contraer (−) el borde en píxeles del proyecto, suavizarlo e invertir la máscara."""
+    out: List[str] = []
+    px = int(round(abs(expand) * c.scale))
+    if px:
+        out += ["dilation" if expand > 0 else "erosion"] * min(px, 40)
+    if feather > 0:
+        out.append(f"gblur=sigma={_f(max(0.3, feather * c.scale / 2.0), 3)}")
+    if invert:
+        out.append("negate")
+    return out
+
+
+def _scratching_cat(p, c):
+    """Máscara de Scratching Cat: el video en gris de la carpeta de trabajo, alineado con el tiempo del archivo."""
+    import os
+    path = p.get("matte") or ""
+    if not path or not os.path.isfile(path):
+        return []
+    try:
+        origin = float(p.get("origin") or 0.0)
+    except ValueError:
+        origin = 0.0
+    speed = c.speed if c.speed > 0 else 1.0
+    d = c.src_in - origin
+    src = [f"movie=filename='{_fpath(path)}'", "format=gray", "setpts=PTS-STARTPTS"]
+    if d > 1e-4:
+        src += [f"trim=start={d:.4f}", "setpts=PTS-STARTPTS"]
+    elif d < -1e-4:
+        src.append(f"tpad=start_duration={-d:.4f}:start_mode=add:color=white")
+    src += [f"setpts=PTS/{speed:.5f}", f"tpad=stop_mode=add:stop_duration={c.dur + 2:.3f}:color=white",
+            f"fps={c.fps}", f"trim=duration={c.dur:.3f}", "setpts=PTS-STARTPTS"]
+    post = _matte_refine(p["expand"], p["feather"], p["invert"], c)
+    return [AlphaMul(",".join(src), post, show=p["view"] == "matte")]
 
 
 def _luma_key(p, c):
@@ -634,13 +738,28 @@ def _reg_video() -> None:
                            choices=(("chroma", "Croma (pantalla verde / azul)"), ("color", "Color exacto (RGB)"))),
                         _P("similarity", "Similitud", 0.12, 0.01, 1.0, 0.01),
                         _P("blend", "Suavizado de bordes", 0.08, 0.0, 1.0, 0.01),
-                        _P("despill", "Quitar derrame de color", 0.0, 0.0, 1.0, 0.01)),
+                        _P("despill", "Quitar derrame de color", 0.0, 0.0, 1.0, 0.01),
+                        _P("choke", "Ampliar / contraer borde", 0.0, -10, 10, 1, unit="px", group="Máscara"),
+                        _P("soften", "Suavizar borde", 0.0, 0, 10, 0.5, unit="px", group="Máscara"),
+                        _P("view", "Ver", "result", kind="choice", group="Máscara",
+                           choices=(("result", "Resultado"), ("matte", "Máscara (blanco y negro)")))),
                        _chroma_key, alpha=True, needs=("chromakey", "colorkey", "despill"),
                        description="Hace transparente un color. Se puede añadir varias veces (una por color)."))
     register(EffectDef("luma_key", "Clave de luminancia", "Claves", V,
                        (_P("threshold", "Umbral", 0.0, 0, 1, 0.01), _P("tolerance", "Tolerancia", 0.1, 0, 1, 0.01),
                         _P("softness", "Suavidad", 0.0, 0, 1, 0.01)), _luma_key, alpha=True, needs=("lumakey",),
                        description="Quita las zonas más oscuras (umbral 0) o de una luminosidad concreta."))
+    register(EffectDef("scratching_cat", "Scratching Cat", "Claves", V,
+                       (_P("expand", "Ampliar / contraer", 0.0, -20, 20, 1, unit="px"),
+                        _P("feather", "Suavizado", 2.0, 0, 30, 0.5, unit="px"),
+                        _P("invert", "Invertir (quitar el sujeto)", False, kind="bool"),
+                        _P("view", "Ver", "result", kind="choice",
+                           choices=(("result", "Resultado"), ("matte", "Máscara (blanco y negro)"))),
+                        _P("matte", "Máscara", "", kind="text"),
+                        _P("origin", "Inicio de la máscara", "0", kind="text")),
+                       _scratching_cat, alpha=True, unique=True, needs=("movie", "scale2ref", "alphamerge"),
+                       description="Rotoscopia automática: pinta trazos sobre el sujeto en el monitor de Programa y "
+                                   "el gato lo sigue fotograma a fotograma."))
 
 
 # --------------------------------------------------------------------------

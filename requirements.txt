@@ -1,10 +1,14 @@
-PySide6>=6.6
+# Versión fija y probada. Con PySide6 6.11.1 en Windows, QMediaPlayer se queda congelado en cuanto tiene salida de
+# audio (no suena nada y el monitor de Origen no avanza). Si actualizas PySide6, vuelve a probar la reproducción.
+PySide6==6.12.1
+
+# Cat AI (IA local para Scratching Cat y el seguimiento): numpy, opencv-python y onnxruntime-directml.
+# Los modelos no están en el repositorio: python packaging/fetch_catai.py catai
+# numpy
+# opencv-python
+# onnxruntime-directml==1.24.4
 
 # Opcional: mejora de video (Exportar → Mejora de video)
 #   Motor clásico (sin GPU):  numpy, opencv-python
-#   Motor IA (GPU NVIDIA):    además torch (CUDA), basicsr, realesrgan
-# numpy
-# opencv-python
-# torch --index-url https://download.pytorch.org/whl/cu121
-# basicsr
-# realesrgan
+#   Motor IA:                 el de Cat AI (arriba); sus modelos se preparan al compilar con
+#                             python packaging/convert_enhance.py catai   (pide torch para CPU y onnx, solo ahí)

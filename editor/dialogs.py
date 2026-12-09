@@ -11,12 +11,12 @@ import logging
 import os
 from typing import Optional, Tuple
 
-from PySide6.QtCore import Qt, QThread, QUrl, Signal
+from PySide6.QtCore import QSize, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QImage, QPixmap
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
-                               QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QMessageBox,
+                               QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
                                QProgressBar, QPushButton, QScrollArea, QSlider, QSpinBox, QSplitter,
-                               QTabWidget, QVBoxLayout, QWidget)
+                               QStackedWidget, QVBoxLayout, QWidget)
 
 from pyedit import EditorError, RenderCancelled, render_project
 
@@ -24,16 +24,18 @@ from .controller import Controller
 from pyedit import hardware
 from pyedit.enhance import models
 from pyedit.enhance import (ENGINES, POWER_MODES, PRESET_NAMES, PROFILES, TARGETS, EnhanceSettings, plan_for)
-from pyedit.enhance.config import DENOISE_CHOICES, PROFILE_HELP, STAB_CHOICES, TEST_SECONDS
+from pyedit.enhance.config import DENOISE_CHOICES, PROFILE_HELP, STAB_CHOICES, TEST_SECONDS, label as enh_label
 from . import enhance_logic as el
 from .strip_widget import MediaStrip
 from .export_queue import (CANCELLED, DONE, ENCODING, FAILED, ExportQueue)
 from .export_widgets import CollapsibleSection
 from pyedit.media import MediaCache
 from pyedit.proxy import PROXY_HEIGHTS
-from .export_logic import (unique_path, DEFAULT_PRESET, ENCODER_MODES, PRESETS, available_presets, encoder_label, output_size,
+from .export_logic import (unique_path, DEFAULT_PRESET, ENCODER_MODES, available_presets, encoder_label, output_size,
                            preset_options, render_options, suggest_output, CONTAINERS, DEFAULT_CONTAINER,
-                           container_ext, with_extension)
+                           container_ext, with_extension, is_audio_only, audio_codec_label, audio_has_bitrate,
+                           estimate_mb, preset_codec, rate_modes, suggested_kbps, ENHANCE_EXTS, RATE_LABELS)
+from pyedit import formats
 from .studio_state import THEMES, Settings
 from .timeline_logic import fmt_clock
 
@@ -44,20 +46,40 @@ APP_TITLE = "Cat Cinema Studio Pro"
 # Ajustes
 # --------------------------------------------------------------------------
 
+PREF_PAGES = ("General", "Reproducción", "Exportación y rendimiento", "Mejora de video", "Actualizaciones")
+PREF_ICONS = {"General": "wrench", "Reproducción": "play", "Exportación y rendimiento": "film",
+              "Mejora de video": "wand", "Actualizaciones": "import"}
+PREF_SUBTITLES = {
+    "General": "Aspecto del programa y dónde se guardan tus capturas.",
+    "Reproducción": "Cómo suenan y se mueven los monitores al reproducir.",
+    "Exportación y rendimiento": "Con qué se codifica el video y cómo se aligera la edición.",
+    "Mejora de video": "Valores de partida para reescalar y limpiar al exportar.",
+    "Actualizaciones": "Las versiones nuevas se avisan arriba, junto a Exportar.",
+}
+
+
 class SettingsDialog(QDialog):
+    """Configuración en páginas: navegación con iconos a la izquierda y cada grupo de opciones en su tarjeta."""
+
     def __init__(self, settings: Settings, parent=None):
         super().__init__(parent)
+        from . import icons
+        from .branding import VERSION
         self.setWindowTitle(f"Configuración — {APP_TITLE}")
-        self.resize(560, 560)
+        self.setMinimumSize(820, 540)
+        self.resize(900, 600)
         self.settings = settings
+        pages = {name: self._page(name) for name in PREF_PAGES}
 
-        form = QFormLayout(self)
-
-        self.vol = QSlider(Qt.Orientation.Horizontal)
-        self.vol.setRange(0, 100)
-        self.vol.setValue(int(settings.volume() * 100))
-        form.addRow("Volumen inicial (%):", self.vol)
-
+        # ---- General -------------------------------------------------------------------------------
+        lay = pages["General"][1]
+        form = self._card(lay, "Apariencia")
+        self.theme = QComboBox()
+        self.theme.addItems(list(THEMES))
+        self.theme.setCurrentText(str(settings.get("theme")))
+        form.addRow("Tema visual:", self.theme)
+        form.addRow("", self._hint("Los tres temas usan el mismo morado y rojo; cambia la oscuridad del fondo."))
+        form = self._card(lay, "Capturas de fotograma")
         self.folder = QLineEdit(str(settings.get("capture_folder", "")))
         self.folder.setPlaceholderText(settings.capture_dir())
         browse = QPushButton("Explorar…")
@@ -65,61 +87,125 @@ class SettingsDialog(QDialog):
         row = QHBoxLayout()
         row.addWidget(self.folder, 1)
         row.addWidget(browse)
-        form.addRow("Carpeta de capturas:", row)
+        form.addRow("Carpeta:", row)
+        form.addRow("", self._hint("Donde se guardan los fotogramas que capturas desde los monitores."))
 
-        self.theme = QComboBox()
-        self.theme.addItems(list(THEMES))
-        self.theme.setCurrentText(str(settings.get("theme")))
-        form.addRow("Tema visual:", self.theme)
-
-        self.auto_play = QCheckBox("Reproducir automáticamente al abrir un archivo en el monitor de origen")
-        self.auto_play.setChecked(bool(settings.get("auto_play", True)))
-        form.addRow("", self.auto_play)
-
+        # ---- Reproducción --------------------------------------------------------------------------
+        lay = pages["Reproducción"][1]
+        form = self._card(lay, "Sonido")
+        self.vol = QSlider(Qt.Orientation.Horizontal)
+        self.vol.setRange(0, 100)
+        self.vol.setValue(int(settings.volume() * 100))
+        vol_value = QLabel(f"{self.vol.value()} %")
+        vol_value.setObjectName("Pill")
+        vol_value.setMinimumWidth(52)
+        vol_value.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.vol.valueChanged.connect(lambda v: vol_value.setText(f"{v} %"))
+        vrow = QHBoxLayout()
+        vrow.addWidget(self.vol, 1)
+        vrow.addWidget(vol_value)
+        form.addRow("Volumen inicial:", vrow)
+        form = self._card(lay, "Al reproducir")
+        self.auto_play = QCheckBox("Reproducir al abrir un archivo en el monitor de origen")
+        self.auto_play.setChecked(bool(settings.get("source_auto_play", False)))
+        form.addRow(self.auto_play)
         self.follow = QCheckBox("La línea de tiempo sigue al cabezal mientras se reproduce")
         self.follow.setChecked(bool(settings.get("follow_playhead", True)))
-        form.addRow("", self.follow)
+        form.addRow(self.follow)
 
+        from . import autosave
+        form = self._card(lay, "Copias automáticas")
+        self.autosave = QComboBox()
+        for minutes in autosave.MINUTES_CHOICES:
+            self.autosave.addItem("Desactivadas" if minutes == 0 else f"Cada {minutes} min", minutes)
+        idx = self.autosave.findData(int(settings.get("autosave_minutes", autosave.DEFAULT_MINUTES) or 0))
+        self.autosave.setCurrentIndex(idx if idx >= 0 else self.autosave.findData(autosave.DEFAULT_MINUTES))
+        form.addRow("Guardar una copia:", self.autosave)
+        form.addRow("", self._hint("Si el programa se cierra de golpe (corte de luz, cuelgue), al abrirlo de nuevo te "
+                                   "ofrece recuperar el trabajo. Solo se guarda cuando hay cambios."))
+
+        # ---- Exportación y rendimiento -------------------------------------------------------------
+        lay = pages["Exportación y rendimiento"][1]
+        form = self._card(lay, "Codificación")
         self.encoder_mode = QComboBox()
         for key, label in ENCODER_MODES.items():
             self.encoder_mode.addItem(label, key)
         idx = self.encoder_mode.findData(str(settings.get("encoder_mode", "auto")))
         self.encoder_mode.setCurrentIndex(idx if idx >= 0 else 0)
-        form.addRow("Exportación:", self.encoder_mode)
+        form.addRow("Codificador:", self.encoder_mode)
+        form.addRow("", self._hint("Al exportar se reparten el trabajo: la gráfica (NVIDIA, AMD o Intel) decodifica y "
+                                   "codifica el video, y el procesador compone las capas, los efectos y el color, los "
+                                   "dos a la vez. Si la gráfica falla a mitad de camino, se termina con la CPU."))
+        form = self._card(lay, "Reproducción")
+        self.playback_decode = QComboBox()
+        for key, label in hardware.PLAYBACK_DECODE_MODES.items():
+            self.playback_decode.addItem(label, key)
+        idx = self.playback_decode.findData(str(settings.get("playback_decode", "auto")))
+        self.playback_decode.setCurrentIndex(idx if idx >= 0 else 0)
+        form.addRow("Decodificar con:", self.playback_decode)
+        form.addRow("", self._hint("El video pesado (4K, H.265, 60 fps…) se decodifica en la gráfica al reproducir "
+                                   "(NVIDIA, AMD o Intel) y el procesador queda libre para los efectos. El material "
+                                   "ligero va por la CPU, que arranca antes. Nunca se usa la gráfica a tope."))
+        form = self._card(lay, "Proxies")
         self.proxy_height = QComboBox()
         for h in PROXY_HEIGHTS:
             self.proxy_height.addItem(f"{h}p", h)
         idx = self.proxy_height.findData(int(settings.get("proxy_height", 540)))
         self.proxy_height.setCurrentIndex(idx if idx >= 0 else 1)
-        form.addRow("Tamaño de los proxies:", self.proxy_height)
+        form.addRow("Tamaño:", self.proxy_height)
+        form.addRow("", self._hint("Los proxies son copias ligeras para editar con fluidez; "
+                                   "al exportar siempre se usa el original."))
+        form = self._card(lay, "Tu equipo")
         profile = hardware.get_profile(wait=3.0)
-        self.hw_label = QLabel(profile.summary() if profile else "Detectando el hardware…")
-        self.hw_label.setObjectName("Hint")
-        self.hw_label.setWordWrap(True)
-        form.addRow("Hardware:", self.hw_label)
+        self.hw_label = self._hint(profile.summary() if profile else "Detectando el hardware…")
+        form.addRow(self.hw_label)
+        from pyedit import budget
+        plan = budget.current()
+        text = (f"{plan.summary()}. Cat Cinema se adapta solo: caché de vista previa de {plan.frame_cache_mb} MB, "
+                f"vista previa de hasta {plan.preview_cap} px de ancho y {plan.analysis_threads} hilo(s) para los "
+                "análisis en segundo plano, siempre dejando margen para el resto del equipo.")
+        if plan.tier == budget.LIGHT:
+            text += " Consejo: activa los proxies para editar con más fluidez."
+        self.budget_label = self._hint(text)
+        form.addRow(self.budget_label)
+        notes = budget.requirement_notes(budget.installed_ram_mb(), hardware.has_dedicated_gpu())
+        if notes:
+            self.requirements_label = self._hint("Recomendado: al menos 8 GB de memoria y una gráfica dedicada. "
+                                                 + " ".join(notes))
+            self.requirements_label.setObjectName("Warn")
+            form.addRow(self.requirements_label)
 
         # ---- Mejora de video (reescalado): preferencias que se recuerdan entre proyectos ----------
-        head = QLabel("Mejora de video (reescalado)")
-        head.setObjectName("Hint")
-        form.addRow(head)
+        lay = pages["Mejora de video"][1]
         prefs = el.global_prefs(settings)
+        form = self._card(lay, "Motor")
         self.enh_engine = QComboBox()
         for key, label in ENGINES.items():
             self.enh_engine.addItem(label, key)
         self.enh_engine.setCurrentIndex(max(0, self.enh_engine.findData(prefs.engine)))
         form.addRow("Motor predeterminado:", self.enh_engine)
         self.enh_profile = QComboBox()
-        self.enh_profile.addItems(PROFILES)
-        self.enh_profile.setCurrentText(prefs.profile)
-        form.addRow("Perfil de IA predeterminado:", self.enh_profile)
+        for p in PROFILES:
+            self.enh_profile.addItem(enh_label(p), p)
+        self.enh_profile.setCurrentIndex(max(0, self.enh_profile.findData(prefs.profile)))
+        form.addRow("Perfil de IA:", self.enh_profile)
         self.enh_weights = QLineEdit(str(settings.get("enhance_weights_dir", "")))
-        self.enh_weights.setPlaceholderText("Carpeta con los modelos .pth (si está vacía se usa «weights»)")
+        self.enh_weights.setPlaceholderText("Vacía: se usan los modelos de Cat AI que trae el programa")
         wbrowse = QPushButton("Explorar…")
         wbrowse.clicked.connect(self._browse_weights)
         wrow = QHBoxLayout()
         wrow.addWidget(self.enh_weights, 1)
         wrow.addWidget(wbrowse)
-        form.addRow("Carpeta de modelos:", wrow)
+        form.addRow("Modelos extra (.onnx):", wrow)
+        self.enh_env = self._hint("")
+        check = QPushButton("Comprobar el motor")
+        check.clicked.connect(self._check_engine)
+        crow = QHBoxLayout()
+        crow.addWidget(check)
+        crow.addStretch(1)
+        form.addRow("", crow)
+        form.addRow("", self.enh_env)
+        form = self._card(lay, "Cuidado del equipo")
         self.enh_power = QComboBox()
         self.enh_power.addItems(POWER_MODES)
         self.enh_power.setCurrentText(prefs.power)
@@ -128,29 +214,130 @@ class SettingsDialog(QDialog):
         self.enh_temp.setRange(70, 90)
         self.enh_temp.setSuffix(" °C")
         self.enh_temp.setValue(prefs.temp_limit)
+        self.enh_temp.setMaximumWidth(120)
         form.addRow("Pausar la GPU a:", self.enh_temp)
         self.enh_awake = QCheckBox("Evitar que el equipo se suspenda mientras exporta")
         self.enh_awake.setChecked(prefs.keep_awake)
-        form.addRow("", self.enh_awake)
+        form.addRow(self.enh_awake)
         self.enh_beep = QCheckBox("Avisar con un sonido al terminar")
         self.enh_beep.setChecked(prefs.beep)
-        form.addRow("", self.enh_beep)
-        self.enh_env = QLabel("")
-        self.enh_env.setObjectName("Hint")
-        self.enh_env.setWordWrap(True)
-        check = QPushButton("Comprobar el motor")
-        check.clicked.connect(self._check_engine)
-        form.addRow(check, self.enh_env)
+        form.addRow(self.enh_beep)
 
-        buttons = QHBoxLayout()
-        buttons.addStretch()
+        # ---- Actualizaciones ------------------------------------------------------------------------
+        lay = pages["Actualizaciones"][1]
+        form = self._card(lay, "Versión instalada")
+        ver = QLabel(f"Cat Cinema Studio Pro {VERSION}")
+        ver.setObjectName("Pill")
+        vrow2 = QHBoxLayout()
+        vrow2.addWidget(ver)
+        vrow2.addStretch(1)
+        form.addRow(vrow2)
+        self.check_updates = QCheckBox("Buscar versiones nuevas al abrir el programa")
+        self.check_updates.setChecked(bool(settings.get("check_updates", True)))
+        form.addRow(self.check_updates)
+        form.addRow(self._hint("Cuando hay una versión nueva aparece un botón junto a Exportar: un clic la descarga, "
+                               "otro la instala y el programa se vuelve a abrir solo. También puedes buscar a mano "
+                               "en Ayuda ▸ Buscar actualizaciones."))
+
+        # ---- navegación + páginas ----------------------------------------------------------------------
+        side = QFrame()
+        side.setObjectName("PrefSide")
+        side.setFixedWidth(232)
+        sl = QVBoxLayout(side)
+        sl.setContentsMargins(14, 18, 4, 14)
+        sl.setSpacing(10)
+        brand = QLabel("Configuración")
+        brand.setObjectName("SideBrand")
+        sl.addWidget(brand)
+        self.nav = QListWidget()
+        self.nav.setObjectName("PrefNav")
+        self.nav.setIconSize(QSize(18, 18))
+        self.stack = QStackedWidget()
+        for name in PREF_PAGES:
+            item = QListWidgetItem(icons.icon(PREF_ICONS[name], 18), "  " + name)
+            item.setData(Qt.ItemDataRole.UserRole, name)
+            self.nav.addItem(item)
+            self.stack.addWidget(pages[name][0])
+        self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
+        self.nav.setCurrentRow(0)
+        sl.addWidget(self.nav, 1)
+
         save = QPushButton("Guardar")
+        save.setObjectName("Accent")
+        save.setDefault(True)
         save.clicked.connect(self._save)
         cancel = QPushButton("Cancelar")
         cancel.clicked.connect(self.reject)
-        buttons.addWidget(save)
+        buttons = QHBoxLayout()
+        buttons.setContentsMargins(24, 12, 24, 16)
+        buttons.addStretch()
         buttons.addWidget(cancel)
-        form.addRow(buttons)
+        buttons.addWidget(save)
+
+        right = QVBoxLayout()
+        right.setContentsMargins(0, 0, 0, 0)
+        right.setSpacing(0)
+        right.addWidget(self.stack, 1)
+        right.addLayout(buttons)
+        body = QHBoxLayout(self)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        body.addWidget(side)
+        body.addLayout(right, 1)
+
+    @staticmethod
+    def _hint(text: str) -> QLabel:
+        lbl = QLabel(text)
+        lbl.setObjectName("Hint")
+        lbl.setWordWrap(True)
+        # pegado a su campo: un texto de varias líneas recibe algo más de alto del que usa y, centrado, dejaba un hueco
+        lbl.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        return lbl
+
+    @staticmethod
+    def _page(title: str):
+        """Una página con su título, su subtítulo y sitio para tarjetas; devuelve (widget con scroll, columna)."""
+        inner = QWidget()
+        lay = QVBoxLayout(inner)
+        lay.setContentsMargins(28, 22, 28, 12)
+        lay.setSpacing(12)
+        head = QLabel(title)
+        head.setObjectName("PrefTitle")
+        lay.addWidget(head)
+        sub = QLabel(PREF_SUBTITLES.get(title, ""))
+        sub.setObjectName("PrefSubtitle")
+        sub.setWordWrap(True)
+        lay.addWidget(sub)
+        lay.addSpacing(4)
+        body = QVBoxLayout()
+        body.setSpacing(12)
+        lay.addLayout(body)
+        lay.addStretch(1)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidget(inner)
+        return scroll, body
+
+    @staticmethod
+    def _card(column: QVBoxLayout, title: str) -> QFormLayout:
+        """Una tarjeta redondeada con su título; devuelve su formulario."""
+        card = QFrame()
+        card.setObjectName("Card")
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(18, 14, 18, 16)
+        lay.setSpacing(10)
+        head = QLabel(title)
+        head.setObjectName("CardHead")
+        lay.addWidget(head)
+        form = QFormLayout()
+        form.setHorizontalSpacing(16)
+        form.setVerticalSpacing(10)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        lay.addLayout(form)
+        column.addWidget(card)
+        return form
 
     def _browse(self) -> None:
         path = QFileDialog.getExistingDirectory(self, "Seleccionar carpeta de capturas")
@@ -158,12 +345,12 @@ class SettingsDialog(QDialog):
             self.folder.setText(path)
 
     def _browse_weights(self) -> None:
-        path = QFileDialog.getExistingDirectory(self, "Carpeta con los modelos de IA (.pth)")
+        path = QFileDialog.getExistingDirectory(self, "Carpeta extra con modelos de IA (.onnx)")
         if path:
             self.enh_weights.setText(path)
 
     def _gather_prefs(self) -> EnhanceSettings:
-        es = EnhanceSettings(engine=self.enh_engine.currentData() or "ai", profile=self.enh_profile.currentText(),
+        es = EnhanceSettings(engine=self.enh_engine.currentData() or "ai", profile=self.enh_profile.currentData() or PROFILES[0],
                              power=self.enh_power.currentText(), temp_limit=self.enh_temp.value(),
                              keep_awake=self.enh_awake.isChecked(), beep=self.enh_beep.isChecked())
         return es.normalized()
@@ -183,10 +370,13 @@ class SettingsDialog(QDialog):
             "default_volume": self.vol.value() / 100.0,
             "capture_folder": self.folder.text().strip(),
             "theme": self.theme.currentText(),
-            "auto_play": self.auto_play.isChecked(),
+            "source_auto_play": self.auto_play.isChecked(),
             "follow_playhead": self.follow.isChecked(),
+            "autosave_minutes": int(self.autosave.currentData() or 0),
             "encoder_mode": self.encoder_mode.currentData() or "auto",
+            "playback_decode": self.playback_decode.currentData() or "auto",
             "proxy_height": self.proxy_height.currentData() or 540,
+            "check_updates": self.check_updates.isChecked(),
         })
         self.accept()
 
@@ -212,6 +402,79 @@ def parse_fps(text: str) -> float:
     if not 1.0 <= value <= 240.0:
         raise ValueError("fps fuera de rango")
     return value
+
+
+SPEED_MIN, SPEED_MAX = 0.1, 16.0             # los mismos límites que el motor (pyedit.project)
+
+
+class SpeedDialog(QDialog):
+    """Velocidad / duración del clip: los dos campos están unidos (cambiar uno recalcula el otro)."""
+
+    def __init__(self, parent, used: float, speed: float, fps: float, count: int = 1):
+        super().__init__(parent)
+        self.setWindowTitle("Velocidad / duración")
+        self.setMinimumWidth(420)
+        self.used = max(used, 1e-6)                  # segundos del archivo que usa el clip
+        self.fps = max(1.0, fps)
+        form = QFormLayout(self)
+        self.spin = QDoubleSpinBox()
+        self.spin.setRange(SPEED_MIN * 100, SPEED_MAX * 100)
+        self.spin.setDecimals(1)
+        self.spin.setSingleStep(5.0)
+        self.spin.setSuffix(" %")
+        self.spin.setValue(speed * 100.0)
+        form.addRow("Velocidad:", self.spin)
+        self.duration = QLineEdit()
+        self.duration.setToolTip("HH:MM:SS:FF. También vale escribir 500 (= 5 s) o 2.15 (= 2 s y 15 fotogramas).")
+        form.addRow("Duración:", self.duration)
+        self.ripple = QCheckBox("Mover los clips siguientes (sin huecos ni solapes)")
+        form.addRow("", self.ripple)
+        many = f" Se aplica a los {count} clips seleccionados." if count > 1 else ""
+        hint = QLabel("100 % = normal, 200 % = el doble de rápido. El audio conserva su tono." + many)
+        hint.setObjectName("Hint")
+        hint.setWordWrap(True)
+        form.addRow("", hint)
+        self.error = QLabel()
+        self.error.setObjectName("Hint")
+        form.addRow("", self.error)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self._accept)
+        buttons.rejected.connect(self.reject)
+        form.addRow(buttons)
+        self.spin.valueChanged.connect(self._show_duration)
+        self.duration.editingFinished.connect(self._from_duration)
+        self._show_duration()
+
+    def speed(self) -> float:
+        return self.spin.value() / 100.0
+
+    def _show_duration(self, *_args) -> None:
+        from .timeline_logic import fmt_tc
+        self.duration.setText(fmt_tc(self.used / self.speed(), self.fps))
+        self.error.clear()
+
+    def _from_duration(self) -> bool:
+        from .monitor_logic import parse_typed_time
+        try:
+            frames = parse_typed_time(self.duration.text(), self.fps)
+        except ValueError as exc:
+            self.error.setText(str(exc))
+            return False
+        seconds = frames / self.fps
+        if seconds <= 0:
+            self.error.setText("La duración tiene que ser mayor que cero.")
+            return False
+        speed = min(SPEED_MAX, max(SPEED_MIN, self.used / seconds))
+        self.spin.blockSignals(True)
+        self.spin.setValue(speed * 100.0)
+        self.spin.blockSignals(False)
+        self._show_duration()                       # muestra la duración real (si se pidió algo fuera del rango)
+        return True
+
+    def _accept(self) -> None:
+        if self.duration.hasFocus() and not self._from_duration():
+            return
+        self.accept()
 
 
 class SequenceDialog(QDialog):
@@ -263,7 +526,7 @@ class SequenceDialog(QDialog):
         buttons = QHBoxLayout()
         buttons.addStretch()
         ok = QPushButton("Aceptar")
-        ok.setObjectName("PlayButton")
+        ok.setObjectName("Accent")
         ok.clicked.connect(self._accept)
         cancel = QPushButton("Cancelar")
         cancel.clicked.connect(self.reject)
@@ -401,8 +664,57 @@ class FramePreviewDialog(QDialog):
         root.addWidget(close)
 
 
+POSTER_H = 190                                              # alto del fotograma de muestra (columna derecha)
+SUMMARY_ROWS = ("Archivo", "Tamaño", "Fotogramas", "Duración", "Códec", "Audio", "Tasa de bits", "Peso aprox.",
+                "Mejora")
+AUDIO_CODEC_TEXT = {"aac": "AAC", "opus": "Opus (siempre a 48 kHz)", "mp3": "MP3", "pcm": "PCM sin comprimir",
+                    "flac": "FLAC (sin pérdida, comprimido)"}
+GIF_LONG = 30.0                                             # segundos: un GIF más largo pesa demasiado
+EXT_NAMES = {".mp4": "Video MP4", ".mov": "Video MOV", ".mkv": "Video MKV", ".webm": "Video WebM",
+             ".gif": "GIF animado", ".wav": "Audio WAV", ".flac": "Audio FLAC", ".mp3": "Audio MP3",
+             ".m4a": "Audio M4A"}
+
+
 class ExportDialog(QDialog):
-    """Exportar: pestaña «General» (la de siempre) y pestaña «Mejora de video» (reescalado y limpieza, opcional)."""
+    """Exportar en tres columnas: la cola a la izquierda, los ajustes en secciones plegables en el centro y,
+    a la derecha, el fotograma del cabezal, el rango y un resumen de lo que va a salir."""
+
+    @staticmethod
+    def _heading(text: str) -> QLabel:
+        lbl = QLabel(text)
+        lbl.setStyleSheet("font-weight: 600;")
+        return lbl
+
+    @staticmethod
+    def _program_frame(parent) -> Optional[QImage]:
+        """El fotograma que muestra el monitor de programa (None si no hay ventana principal o imagen)."""
+        program = getattr(parent, "program", None)
+        stage = getattr(program, "stage", None)
+        if stage is None:
+            return None
+        try:
+            from .monitors import capture_stage
+            img = capture_stage(stage)
+        except Exception:                                    # noqa: BLE001 - la muestra es opcional
+            logging.exception("No pude copiar el fotograma del monitor de programa")
+            return None
+        return None if img is None or img.isNull() else img
+
+    def _fit_poster(self) -> None:
+        if getattr(self, "_poster_image", None) is None:          # Qt puede redimensionar antes de tener la imagen
+            return
+        pm = QPixmap.fromImage(self._poster_image)
+        self.poster.setPixmap(pm.scaled(max(1, self.poster.width() - 2), POSTER_H - 2,
+                                        Qt.AspectRatioMode.KeepAspectRatio,
+                                        Qt.TransformationMode.SmoothTransformation))
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._fit_poster()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._fit_poster()
 
     def __init__(self, controller: Controller, settings: Settings, parent=None):
         super().__init__(parent)
@@ -437,20 +749,80 @@ class ExportDialog(QDialog):
         row.addWidget(browse)
         form.addRow("Guardar como:", row)
         self.container.currentIndexChanged.connect(self._container_changed)
+        self.path_edit.textChanged.connect(self._path_typed)
         form.addRow("Formato:", self.container)
-        self.embed = QCheckBox("Incrustar el proyecto dentro del .cat (para poder recuperarlo y seguir editando)")
-        self.embed.setChecked(bool(settings.get("export_embed_project", True)))
-        form.addRow("", self.embed)
 
         self.hw_mode = str(settings.get("encoder_mode", "auto"))
         self.hw_profile = hardware.get_profile(wait=3.0)          # None si aún no terminó: se usa la CPU
-        names = available_presets(self.hw_profile, self.hw_mode)
-        self.preset = QComboBox()
-        self.preset.addItems(names)
-        last = settings.get("export_preset") or DEFAULT_PRESET
-        self.preset.setCurrentText(last if last in names else DEFAULT_PRESET)
-        self.preset.currentIndexChanged.connect(self._update_summary)
+        self.preset = QComboBox()                                 # se llena según el formato (_fill_quality)
+        self._last_preset = str(settings.get("export_preset") or DEFAULT_PRESET)
+        self._no_codec = False
+        self.preset.currentIndexChanged.connect(self._preset_changed)
         form.addRow("Calidad:", self.preset)
+
+        # tasa de bits: calidad constante (lo de siempre) o una tasa elegida; y la del sonido
+        self.file_form = form
+        self._last_rate = str(settings.get("export_rate_mode") or "quality")
+        self._rate_touched = bool(settings.get("export_rate_kbps"))
+        self._setting_rate = False
+        self.rate_mode = QComboBox()
+        self.rate_mode.setToolTip("Calidad constante: el archivo pesa lo que pida la imagen (recomendado).\n"
+                                  "VBR: una tasa media con un máximo. CBR: siempre la misma (emisiones en directo).")
+        self.rate_mode.currentIndexChanged.connect(self._rate_mode_changed)
+        form.addRow("Tasa de bits:", self.rate_mode)
+        self.rate_kbps = QDoubleSpinBox()
+        self.rate_max = QDoubleSpinBox()
+        for box in (self.rate_kbps, self.rate_max):
+            box.setRange(0.5, 400.0)
+            box.setDecimals(1)
+            box.setSingleStep(0.5)
+            box.setSuffix(" Mbps")
+            box.setMaximumWidth(120)
+        self.rate_kbps.setValue(float(settings.get("export_rate_kbps") or 8000) / 1000.0)
+        self.rate_max.setValue(float(settings.get("export_rate_max_kbps") or 12000) / 1000.0)
+        for box in (self.rate_kbps, self.rate_max):
+            box.valueChanged.connect(self._rate_edited)
+        self.rate_row = QWidget()
+        rrow = QHBoxLayout(self.rate_row)
+        rrow.setContentsMargins(0, 0, 0, 0)
+        rrow.addWidget(QLabel("Objetivo:"))
+        rrow.addWidget(self.rate_kbps)
+        self.rate_max_label = QLabel("Máximo:")
+        rrow.addWidget(self.rate_max_label)
+        rrow.addWidget(self.rate_max)
+        rrow.addStretch()
+        form.addRow("", self.rate_row)
+        # ---- Audio: su propia sección (el códec del formato, tasa, frecuencia, canales y profundidad)
+        self.audio_codec_text = QLabel("")
+        self.audio_codec_text.setWordWrap(True)
+        self.audio_kbps = QComboBox()
+        for k in formats.KBPS_CHOICES:
+            self.audio_kbps.addItem(f"{k} kbps", k)
+        self._audio_choice = int(settings.get("export_audio_kbps") or 0)          # 0 = la de siempre de ese audio
+        self.audio_kbps.activated.connect(self._audio_chosen)
+        self.audio_rate = QComboBox()
+        self.audio_rate.addItem("48 kHz (la de siempre en video)", 48000)
+        self.audio_rate.addItem("44,1 kHz (música, como un CD)", 44100)
+        self.audio_channels = QComboBox()
+        self.audio_channels.addItem("Estéreo", 2)
+        self.audio_channels.addItem("Mono (voz, pódcast)", 1)
+        self.audio_bits = QComboBox()
+        self.audio_bits.addItem("16 bits", 16)
+        self.audio_bits.addItem("24 bits (más margen para seguir editando)", 24)
+        for box, key in ((self.audio_rate, "export_audio_rate"), (self.audio_channels, "export_audio_channels"),
+                         (self.audio_bits, "export_audio_bits")):
+            try:
+                stored = int(settings.get(key) or 0)
+            except (TypeError, ValueError):
+                stored = 0
+            box.setCurrentIndex(max(0, box.findData(stored)))
+            box.currentIndexChanged.connect(self._update_summary)
+        self.audio_form = QFormLayout()
+        self.audio_form.addRow("Códec:", self.audio_codec_text)
+        self.audio_form.addRow("Tasa de bits:", self.audio_kbps)
+        self.audio_form.addRow("Frecuencia:", self.audio_rate)
+        self.audio_form.addRow("Canales:", self.audio_channels)
+        self.audio_form.addRow("Profundidad:", self.audio_bits)
 
         # rango de exportación: toda la secuencia / marcas I-O / personalizado con inicio y fin exactos
         self._marked = controller.export_range()
@@ -502,6 +874,9 @@ class ExportDialog(QDialog):
 
         enhance_tab = self._build_enhance_tab()
         self.sec_file = CollapsibleSection("Archivo de medios", file_box, True)
+        audio_box = QWidget()
+        audio_box.setLayout(self.audio_form)
+        self.sec_audio = CollapsibleSection("Audio", audio_box, True)
         self.sec_enh = CollapsibleSection("Mejora de video (reescalado y limpieza)", enhance_tab, False)
         self.sec_enh.toggled.connect(self._enh_section_toggled)
 
@@ -525,6 +900,7 @@ class ExportDialog(QDialog):
         cl.setContentsMargins(8, 8, 8, 8)
         cl.addLayout(prow)
         cl.addWidget(self.sec_file)
+        cl.addWidget(self.sec_audio)
         cl.addWidget(self.sec_enh)
         cl.addStretch(1)
         self.center = QScrollArea()
@@ -532,35 +908,67 @@ class ExportDialog(QDialog):
         self.center.setFrameShape(QFrame.Shape.NoFrame)
         self.center.setWidget(center)
 
-        self.summary = QLabel("")
-        self.summary.setObjectName("Hint")
-        self.summary.setWordWrap(True)
+        # columna derecha: el fotograma del cabezal, el rango y un resumen en filas (no una línea larga)
+        self.summary = QLabel("")                         # el resumen en una línea: lo guarda la cola
+        self.summary.hide()
         preview = QWidget()
         pl = QVBoxLayout(preview)
         pl.setContentsMargins(8, 8, 8, 8)
-        head = QLabel("Vista previa y rango")
-        head.setStyleSheet("font-weight: 600;")
-        pl.addWidget(head)
+        pl.setSpacing(8)
+        pl.addWidget(self._heading("Vista previa"))
+        self.poster = QLabel()
+        self.poster.setObjectName("ExportPoster")
+        self.poster.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.poster.setFixedHeight(POSTER_H)
+        self.poster.setMinimumWidth(240)
+        self._poster_image = self._program_frame(parent)
+        if self._poster_image is None:
+            self.poster.setText("Sin imagen en el monitor de programa")
+        pl.addWidget(self.poster)
+        pl.addSpacing(6)
+        pl.addWidget(self._heading("Rango"))
         pl.addWidget(range_box)
+        pl.addSpacing(6)
+        pl.addWidget(self._heading("Resumen"))
+        self.summary_form = QFormLayout()
+        self.summary_form.setHorizontalSpacing(14)
+        self.summary_form.setVerticalSpacing(4)
+        self.summary_rows = {}
+        for key in SUMMARY_ROWS:
+            name = QLabel(key)
+            name.setObjectName("Hint")
+            value = QLabel("")
+            value.setWordWrap(True)
+            value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            self.summary_rows[key] = value
+            self.summary_form.addRow(name, value)
+        pl.addLayout(self.summary_form)
+        self.summary_warn = QLabel("")
+        self.summary_warn.setStyleSheet("color: #f87171;")
+        self.summary_warn.setWordWrap(True)
+        self.summary_warn.hide()
+        pl.addWidget(self.summary_warn)
         pl.addWidget(self.summary)
         pl.addStretch(1)
+        preview.setMinimumWidth(300)
 
-        # columna izquierda: Destinos y Cola de exportación
+        # columna izquierda: la cola de exportación (vacía, explica para qué sirve)
         self.queue = ExportQueue()
         self.qworker: Optional[ExportWorker] = None
-        left = QWidget()
+        left = QFrame()
+        left.setObjectName("PrefSide")
         ll = QVBoxLayout(left)
-        ll.setContentsMargins(8, 8, 8, 8)
-        h1 = QLabel("Destinos")
-        h1.setStyleSheet("font-weight: 600;")
-        dest = QLabel("▣  Archivo de medios")
-        dest.setObjectName("Hint")
-        h2 = QLabel("Cola de exportación")
-        h2.setStyleSheet("font-weight: 600;")
+        ll.setContentsMargins(16, 16, 14, 14)
+        ll.setSpacing(10)
+        ll.addWidget(self._heading("Cola de exportación"))
+        self.queue_empty = self._queue_empty_card()
         self.queue_list = QListWidget()
         self.queue_list.setMinimumHeight(160)
         self.queue_list.currentRowChanged.connect(self._queue_selection)
-        qrow = QHBoxLayout()
+        self.queue_tools = QWidget()
+        qrow = QHBoxLayout(self.queue_tools)
+        qrow.setContentsMargins(0, 0, 0, 0)
+        qrow.setSpacing(4)
         self.q_up = self._small("▲", "Subir en la cola", lambda: self._queue_move(-1))
         self.q_down = self._small("▼", "Bajar en la cola", lambda: self._queue_move(1))
         self.q_cancel = self._small("⏹", "Cancelar este trabajo", self._queue_cancel)
@@ -570,18 +978,28 @@ class ExportDialog(QDialog):
             qrow.addWidget(b)
         qrow.addStretch(1)
         self.q_start = QPushButton("Iniciar la cola")
+        self.q_start.setObjectName("Accent")
         self.q_start.clicked.connect(self._queue_start)
         self.q_stop = QPushButton("Detener")
         self.q_stop.clicked.connect(self._queue_stop)
         self.q_clear = QPushButton("Quitar los terminados")
         self.q_clear.clicked.connect(self._queue_clear)
-        for w in (h1, dest, h2, self.queue_list):
-            ll.addWidget(w)
-        ll.addLayout(qrow)
-        ll.addWidget(self.q_start)
-        ll.addWidget(self.q_stop)
-        ll.addWidget(self.q_clear)
-        left.setMinimumWidth(230)
+        run_row = QHBoxLayout()
+        run_row.setSpacing(6)
+        run_row.addWidget(self.q_start, 1)
+        run_row.addWidget(self.q_stop)
+        self.queue_run = QWidget()
+        rr = QVBoxLayout(self.queue_run)
+        rr.setContentsMargins(0, 0, 0, 0)
+        rr.setSpacing(6)
+        rr.addLayout(run_row)
+        rr.addWidget(self.q_clear)
+        ll.addWidget(self.queue_empty)
+        ll.addWidget(self.queue_list, 1)
+        ll.addWidget(self.queue_tools)
+        ll.addWidget(self.queue_run)
+        ll.addStretch(1)
+        left.setMinimumWidth(240)
         left.setMaximumWidth(300)
 
         columns = QSplitter(Qt.Orientation.Horizontal)
@@ -596,14 +1014,17 @@ class ExportDialog(QDialog):
         self.progress = QProgressBar()
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
+        self.progress.setFixedWidth(240)
+        self.progress.hide()                                    # solo mientras exporta
         self.status = QLabel("")
+        self.status.setObjectName("Hint")
         self.status.setWordWrap(True)
 
         self.btn_add_queue = QPushButton("Agregar a la cola")
         self.btn_add_queue.setToolTip("Guarda estos ajustes como un trabajo de la cola y te deja seguir editando o preparar otro.")
         self.btn_add_queue.clicked.connect(self._add_to_queue)
         self.btn_export = QPushButton("Exportar")
-        self.btn_export.setObjectName("PlayButton")
+        self.btn_export.setObjectName("Accent")                 # el botón principal, en degradado morado y rojo
         self.btn_export.clicked.connect(self._start)
         self.btn_cancel = QPushButton("Cerrar")
         self.btn_cancel.clicked.connect(self._cancel_clicked)
@@ -611,22 +1032,30 @@ class ExportDialog(QDialog):
         self.btn_folder.clicked.connect(self._open_folder)
         self.btn_folder.hide()
 
+        # barra de abajo: estado y progreso a la izquierda, acciones a la derecha
         buttons = QHBoxLayout()
+        buttons.setSpacing(8)
         buttons.addWidget(self.btn_folder)
-        buttons.addStretch()
+        buttons.addWidget(self.status, 1)
+        buttons.addWidget(self.progress)
+        buttons.addSpacing(8)
         buttons.addWidget(self.btn_add_queue)
         buttons.addWidget(self.btn_export)
         buttons.addWidget(self.btn_cancel)
+        line = QFrame()
+        line.setFrameShape(QFrame.Shape.HLine)
+        line.setObjectName("Separator")
 
         self.setMinimumWidth(1000)
         self.resize(1180, 720)
         root = QVBoxLayout(self)
         root.addWidget(columns, 1)
-        root.addWidget(self.progress)
-        root.addWidget(self.status)
+        root.addWidget(line)
         root.addLayout(buttons)
 
-        self._form_widgets = (self.path_edit, browse, self.container, self.embed, self.preset, self.range,
+        self._form_widgets = (self.path_edit, browse, self.container, self.preset, self.rate_mode, self.rate_kbps,
+                              self.rate_max, self.audio_kbps, self.audio_rate, self.audio_channels, self.audio_bits,
+                              self.range,
                               self.r_start, self.r_end, self.range_strip, self.center, self.saved,
                               self.btn_save_preset, self.btn_del_preset, self.btn_preview, self.btn_diag,
                               self.btn_add_queue)
@@ -652,8 +1081,21 @@ class ExportDialog(QDialog):
     def _combo(self, items) -> QComboBox:
         box = QComboBox()
         for item in items:
-            box.addItem(item)
+            box.addItem(enh_label(item), item)                 # se ve en español; se guarda el valor de siempre
         return box
+
+    @staticmethod
+    def _val(box: QComboBox) -> str:
+        data = box.currentData()
+        return data if isinstance(data, str) else box.currentText()
+
+    @staticmethod
+    def _pick(box: QComboBox, value: str) -> None:
+        i = box.findData(value)
+        if i < 0:
+            i = box.findText(value)
+        if i >= 0:
+            box.setCurrentIndex(i)
 
     def _build_enhance_tab(self) -> QWidget:
         page = QWidget()
@@ -718,7 +1160,7 @@ class ExportDialog(QDialog):
         self.btn_preview.setToolTip("Mejora solo el fotograma donde está el cabezal y lo compara con el original.")
         self.btn_preview.clicked.connect(self._preview_frame)
         self.btn_diag = QPushButton("Copiar diagnóstico")
-        self.btn_diag.setToolTip("Copia un informe de lo que hay instalado (GPU, PyTorch, modelos…).")
+        self.btn_diag.setToolTip("Copia un informe de lo que hay instalado (GPU, Cat AI, modelos…).")
         self.btn_diag.clicked.connect(self._copy_diagnostics)
         tools.addWidget(self.btn_preview)
         tools.addWidget(self.btn_diag)
@@ -737,10 +1179,10 @@ class ExportDialog(QDialog):
     def _gather_enhance(self) -> EnhanceSettings:
         return EnhanceSettings(
             enabled=self.enh_on.isChecked(), engine=self.e_engine.currentData() or "ai",
-            target=self.e_target.currentText(), profile=self.e_profile.currentText(),
-            preset=self.e_preset.currentText(), denoise=self.e_denoise.currentText(),
+            target=self._val(self.e_target), profile=self._val(self.e_profile),
+            preset=self._val(self.e_preset), denoise=self._val(self.e_denoise),
             intensity=self.e_intensity.value(), sharp=self.e_sharp.value(),
-            stabilize=self.e_stab.currentText(), grain=self.e_grain.value(), power=self.e_power.currentText(),
+            stabilize=self._val(self.e_stab), grain=self.e_grain.value(), power=self._val(self.e_power),
             temp_limit=self.e_temp.value(), test_mode=self.e_test.isChecked(), keep_awake=self.e_awake.isChecked(),
             beep=self.e_beep.isChecked()).normalized()
 
@@ -751,7 +1193,7 @@ class ExportDialog(QDialog):
             self.e_engine.setCurrentIndex(max(0, self.e_engine.findData(es.engine)))
             for box, value in ((self.e_target, es.target), (self.e_profile, es.profile), (self.e_preset, es.preset),
                                (self.e_denoise, es.denoise), (self.e_stab, es.stabilize), (self.e_power, es.power)):
-                box.setCurrentText(value)
+                self._pick(box, value)
             self.e_intensity.setValue(es.intensity)
             self.e_sharp.setValue(es.sharp)
             self.e_grain.setValue(es.grain)
@@ -784,15 +1226,15 @@ class ExportDialog(QDialog):
         self._update_summary()
 
     def _profile_changed(self, *_args) -> None:
-        self.profile_help.setText(PROFILE_HELP.get(self.e_profile.currentText(), ""))
+        self.profile_help.setText(PROFILE_HELP.get(self._val(self.e_profile), ""))
 
     def _enhance_preset_chosen(self, *_args) -> None:
         """Fiel / Balance / Detalle llenan los controles; «Manual» no toca nada."""
-        es = self._gather_enhance().apply_preset(self.e_preset.currentText())
+        es = self._gather_enhance().apply_preset(self._val(self.e_preset))
         self._loading = True
         try:
             for box, value in ((self.e_denoise, es.denoise), (self.e_stab, es.stabilize)):
-                box.setCurrentText(value)
+                self._pick(box, value)
             self.e_intensity.setValue(es.intensity)
             self.e_sharp.setValue(es.sharp)
             self.e_grain.setValue(es.grain)
@@ -865,11 +1307,24 @@ class ExportDialog(QDialog):
             for key in el.GLOBAL_KEYS:
                 setattr(es, key, getattr(current, key))
         self._load_enhance(es)
-        if data["quality"] in [self.preset.itemText(i) for i in range(self.preset.count())]:
-            self.preset.setCurrentText(data["quality"])
         container = data.get("container")
         if container in CONTAINERS:
             self.container.setCurrentText(container)
+        if data["quality"] in [self.preset.itemText(i) for i in range(self.preset.count())]:
+            self.preset.setCurrentText(data["quality"])
+        rate = data.get("rate") or {}
+        if rate.get("mode"):
+            self._pick(self.rate_mode, rate["mode"])
+            if rate.get("kbps"):
+                self._set_rate_values(rate["kbps"], rate.get("max_kbps"))
+                self._rate_touched = True
+        audio = data.get("audio") or {}
+        if audio:
+            self._audio_choice = int(audio.get("kbps") or 0)
+            for box, key in ((self.audio_rate, "rate"), (self.audio_channels, "channels"), (self.audio_bits, "bits")):
+                if audio.get(key):
+                    box.setCurrentIndex(max(0, box.findData(int(audio[key]))))
+            self._sync_audio()
         self._env_done = False
         self._update_summary()
 
@@ -879,7 +1334,7 @@ class ExportDialog(QDialog):
             return
         try:
             final = self.store.save(name, self.preset.currentText(), self._gather_enhance(),
-                                    self.container.currentText())
+                                    self.container.currentText(), rate=self._rate(), audio=self._audio_preset())
         except (ValueError, OSError) as exc:
             QMessageBox.warning(self, APP_TITLE, str(exc))
             return
@@ -905,13 +1360,153 @@ class ExportDialog(QDialog):
     def _ext(self) -> str:
         return container_ext(self.container.currentText())
 
+    def _path_typed(self, text: str) -> None:
+        """Si la ruta termina en una extensión de salida conocida, el formato la sigue (escribir «.mov» elige MOV)."""
+        ext = os.path.splitext(text.strip())[1].lower()
+        label = next((k for k, v in CONTAINERS.items() if v == ext), None)
+        if label is not None and ext != self._ext():
+            self.container.setCurrentText(label)          # avisa a _container_changed, que ya actualiza el resumen
+            return
+        self._update_summary()
+
     def _container_changed(self, *_args) -> None:
         ext = self._ext()
-        self.embed.setVisible(ext == ".cat")
+        audio = is_audio_only(ext)                       # solo audio: la calidad de video y la mejora no aplican
+        self._fill_quality()
+        self.preset.setEnabled(not audio)
         text = self.path_edit.text().strip()
         if text:
             self.path_edit.setText(with_extension(text, ext))
         self._update_summary()
+
+    def _fill_quality(self) -> None:
+        """La lista de Calidad según el formato: ProRes solo en MOV, VP9 en WebM, GIF en .gif…"""
+        ext = self._ext()
+        if is_audio_only(ext) and self.preset.count():
+            self._preset_changed()                       # la lista de video se queda; la calidad no aplica
+            return
+        names = available_presets(self.hw_profile, self.hw_mode, None if is_audio_only(ext) else ext)
+        current = self.preset.currentText()
+        self.preset.blockSignals(True)
+        self.preset.clear()
+        self.preset.addItems(names)
+        for want in (current, self._last_preset, DEFAULT_PRESET):
+            if want in names:
+                self.preset.setCurrentText(want)
+                break
+        self.preset.blockSignals(False)
+        self._no_codec = not names
+        self._preset_changed()
+
+    def _enhance_allowed(self) -> bool:
+        ext = self._ext()
+        return ext in ENHANCE_EXTS and preset_codec(self.preset.currentText()) in ("h264", "hevc", "av1")
+
+    def _preset_changed(self, *_args) -> None:
+        """Cada calidad tiene sus modos de tasa de bits (ProRes y GIF fijan la suya)."""
+        name = self.preset.currentText()
+        modes = [] if (is_audio_only(self._ext()) or not name) else rate_modes(name)
+        want = self.rate_mode.currentData() or self._last_rate
+        self.rate_mode.blockSignals(True)
+        self.rate_mode.clear()
+        for m in modes:
+            self.rate_mode.addItem(RATE_LABELS[m], m)
+        idx = self.rate_mode.findData(want)
+        self.rate_mode.setCurrentIndex(idx if idx >= 0 else 0)
+        self.rate_mode.blockSignals(False)
+        self.file_form.setRowVisible(self.rate_mode, bool(modes))
+        self.sec_enh.setEnabled(self._enhance_allowed())
+        self._rate_mode_changed()
+
+    def _rate_mode_changed(self, *_args) -> None:
+        mode = self.rate_mode.currentData() if self.rate_mode.count() else None
+        fixed = mode in ("vbr", "cbr")
+        self.file_form.setRowVisible(self.rate_row, fixed)
+        self.rate_max.setVisible(mode == "vbr")
+        self.rate_max_label.setVisible(mode == "vbr")
+        if mode:
+            self._last_rate = mode
+        if fixed and not self._rate_touched:
+            self._suggest_rate()
+        self._sync_audio()
+        self._update_summary()
+
+    def _suggest_rate(self) -> None:
+        """Sin una tasa elegida a mano: la sugerida para esta imagen y este códec (máximo = 1,5 ×)."""
+        project = self.c.project
+        w, h = output_size(project, preset_options(self.preset.currentText()).get("scale", 1.0))
+        kbps = suggested_kbps(w, h, project.fps, self.preset.currentText())
+        self._set_rate_values(kbps, kbps * 1.5)
+
+    def _set_rate_values(self, kbps: float, max_kbps=None) -> None:
+        self._setting_rate = True
+        try:
+            self.rate_kbps.setValue(float(kbps) / 1000.0)
+            self.rate_max.setValue(max(float(max_kbps or kbps * 1.5), float(kbps)) / 1000.0)
+        finally:
+            self._setting_rate = False
+
+    def _rate_edited(self, *_args) -> None:
+        if self._setting_rate:
+            return
+        self._rate_touched = True                            # lo escribió el usuario: ya no se sugiere otra
+        if self.rate_max.value() < self.rate_kbps.value():
+            self._setting_rate = True
+            self.rate_max.setValue(self.rate_kbps.value())
+            self._setting_rate = False
+        self._update_summary()
+
+    def _rate(self) -> Optional[dict]:
+        """La tasa elegida para render_options, o None = calidad constante."""
+        mode = self.rate_mode.currentData() if self.rate_mode.count() else None
+        if mode not in ("vbr", "cbr"):
+            return None
+        kbps = int(round(self.rate_kbps.value() * 1000))
+        peak = int(round(self.rate_max.value() * 1000)) if mode == "vbr" else kbps
+        return {"mode": mode, "kbps": kbps, "max_kbps": max(peak, kbps)}
+
+    def _audio_codec(self) -> Optional[str]:
+        vargs = ["prores_ks"] if preset_codec(self.preset.currentText()) == "prores" else None
+        return formats.audio_codec(self._ext(), vargs)
+
+    def _sync_audio(self) -> None:
+        """La sección Audio según el formato: tasa solo con AAC, Opus y MP3; profundidad solo con PCM (WAV y
+        ProRes); Opus siempre a 48 kHz; el GIF no lleva sonido."""
+        codec = self._audio_codec()
+        form = self.audio_form
+        self.sec_audio.setEnabled(codec is not None)
+        self.audio_codec_text.setText(AUDIO_CODEC_TEXT.get(codec, "Sin sonido: el GIF no lleva audio."))
+        show = formats.has_bitrate(codec)
+        form.setRowVisible(self.audio_kbps, show)
+        if show:
+            idx = self.audio_kbps.findData(formats.kbps_of(self._audio_choice or None, codec))
+            self.audio_kbps.setCurrentIndex(max(0, idx))
+        form.setRowVisible(self.audio_rate, codec is not None)
+        form.setRowVisible(self.audio_channels, codec is not None)
+        form.setRowVisible(self.audio_bits, formats.has_bit_depth(codec))
+        self.audio_rate.setEnabled(codec not in (None, "opus"))
+        self.audio_rate.setToolTip("Opus siempre va a 48 kHz." if codec == "opus" else
+                                   "48 kHz es la de siempre en video; 44,1 kHz, la de la música.")
+
+    def _audio_settings(self) -> Tuple[int, int, int]:
+        """(frecuencia, canales, bits) que saldrán de verdad con este formato."""
+        codec = self._audio_codec()
+        rate = formats.sample_rate(codec, self.audio_rate.currentData())
+        channels = 1 if self.audio_channels.currentData() == 1 else 2
+        bits = 24 if (formats.has_bit_depth(codec) and self.audio_bits.currentData() == 24) else 16
+        return rate, channels, bits
+
+    def _audio_preset(self) -> dict:
+        return {"kbps": self._audio_choice, "rate": int(self.audio_rate.currentData() or 48000),
+                "channels": int(self.audio_channels.currentData() or 2), "bits": int(self.audio_bits.currentData() or 16)}
+
+    def _audio_chosen(self, *_args) -> None:
+        self._audio_choice = int(self.audio_kbps.currentData() or 0)
+        self._update_summary()
+
+    def _audio_kbps_now(self) -> Optional[int]:
+        codec = self._audio_codec()
+        return formats.kbps_of(self._audio_choice or None, codec) if formats.has_bitrate(codec) else None
 
     def _range_changed(self, *_args) -> None:
         mode = self.range.currentData()
@@ -964,6 +1559,29 @@ class ExportDialog(QDialog):
             range_error = ""
         except ValueError as exc:
             rng, range_error = None, str(exc)
+        ext = self._ext()
+        akbps = self._audio_kbps_now()
+        a_rate, a_ch, a_bits = self._audio_settings()
+        if is_audio_only(ext):
+            seconds = (rng[1] - rng[0]) if rng else project.duration
+            codec = audio_codec_label(ext, akbps, "", a_bits)
+            sound = formats.sound_text(a_rate, a_ch)
+            self.plan_label.setText("")
+            self.summary.setText(("⚠ " + range_error) if range_error else
+                                 f"Solo audio · {fmt_clock(seconds)} · {codec} · {sound} ({ext})")
+            lossless = formats.pcm_kbps(a_rate, a_ch, a_bits) if ext == ".wav" else None
+            weight = (f"≈ {estimate_mb(0, akbps or lossless, seconds):.1f} MB" if (akbps or lossless)
+                      else "Depende del sonido")
+            values = {"Archivo": os.path.basename(self.path_edit.text().strip()) or "—", "Tamaño": "Solo audio",
+                      "Fotogramas": "—", "Duración": fmt_clock(seconds), "Códec": codec, "Audio": f"{codec} · {sound}",
+                      "Tasa de bits": f"{akbps} kbps" if akbps else "Sin pérdida", "Peso aprox.": weight,
+                      "Mejora": "No"}
+            for key, label in self.summary_rows.items():
+                label.setText(values.get(key, ""))
+            self.summary_warn.setText(("⚠ " + range_error) if range_error else "")
+            self.summary_warn.setVisible(bool(range_error))
+            return
+        es.enabled = es.enabled and self._enhance_allowed()
         if es.enabled:
             from pyedit.enhance.export import effective_range
             a, b = effective_range(project, rng, es.test_mode)
@@ -979,15 +1597,54 @@ class ExportDialog(QDialog):
             seconds = (rng[1] - rng[0]) if rng else project.duration
             self.plan_label.setText("")
             extra = ""
-        text = (f"{w}×{h} · {project.fps:g} fps · {fmt_clock(seconds)} · "
-                f"{encoder_label(self.preset.currentText(), self.hw_profile, self.hw_mode)} + AAC ({self._ext()}){extra}")
+        name = self.preset.currentText()
+        vcodec = preset_codec(name)
+        sound = audio_codec_label(ext, akbps, name, a_bits)
+        fps_out = project.fps
+        if vcodec == "gif":
+            fps_out = min(project.fps, preset_options(name).get("gif_fps") or formats.GIF_MAX_FPS,
+                          formats.GIF_MAX_FPS)
+            codec = "GIF animado (paleta por fotograma)"
+        else:
+            codec = f"{encoder_label(name, self.hw_profile, self.hw_mode)} + {sound}"
+        rate = self._rate()
+        if vcodec == "gif":
+            rate_text, weight = "La fija el GIF", "Depende de la imagen"
+        elif vcodec == "prores":
+            vk = w * h * fps_out * 3.54 / 1000.0                              # ProRes 422 HQ ≈ 220 Mbps en 1080p30
+            rate_text = f"≈ {vk / 1000:.0f} Mbps (la fija ProRes)"
+            weight = f"≈ {estimate_mb(vk, formats.pcm_kbps(a_rate, a_ch, a_bits), seconds):,.0f} MB".replace(",", ".")
+        elif rate:
+            rate_text = (f"VBR {rate['kbps'] / 1000:g} Mbps (máximo {rate['max_kbps'] / 1000:g})" if rate["mode"] == "vbr"
+                         else f"CBR {rate['kbps'] / 1000:g} Mbps")
+            weight = f"≈ {estimate_mb(rate['kbps'], akbps or 0, seconds):,.1f} MB".replace(",", ".")
+        else:
+            rate_text, weight = "Calidad constante", "Depende de la imagen"
+        if self._no_codec:
+            codec = "—"
+        text = (f"{w}×{h} · {fps_out:g} fps · {fmt_clock(seconds)} · {codec} ({ext}){extra}")
         self.summary.setText(("⚠ " + range_error) if range_error else text)
+        values = {"Archivo": os.path.basename(self.path_edit.text().strip()) or "—",
+                  "Tamaño": f"{w}×{h}", "Fotogramas": f"{fps_out:g} por segundo",
+                  "Duración": fmt_clock(seconds), "Códec": codec,
+                  "Audio": "Sin sonido" if vcodec == "gif" else f"{sound} · {formats.sound_text(a_rate, a_ch)}",
+                  "Tasa de bits": rate_text, "Peso aprox.": weight,
+                  "Mejora": (f"Sí, a {es.target}" + (" · modo prueba" if es.test_mode else "")) if es.enabled else "No"}
+        for key, label in self.summary_rows.items():
+            label.setText(values.get(key, ""))
+        warn = range_error
+        if self._no_codec:
+            warn = "Este equipo no tiene un codificador para este formato: elige otro."
+        elif vcodec == "gif" and seconds > GIF_LONG and not warn:
+            warn = f"Un GIF de más de {GIF_LONG:.0f} s pesa mucho: para algo largo, mejor MP4 o WebM."
+        self.summary_warn.setText(("⚠ " + warn) if warn else "")
+        self.summary_warn.setVisible(bool(warn))
 
     # ---- acciones ----------------------------------------------------------------------------------------
 
     def _browse(self) -> None:
         ext = self._ext()
-        label = "Video MP4 (*.mp4)" if ext == ".mp4" else "Video CAT (*.cat)"
+        label = f"{EXT_NAMES.get(ext, ext[1:].upper())} (*{ext})"
         path, _ = QFileDialog.getSaveFileName(self, "Exportar como", self.path_edit.text(), label)
         if path:
             self.path_edit.setText(path if path.lower().endswith(ext) else with_extension(path, ext))
@@ -995,9 +1652,13 @@ class ExportDialog(QDialog):
     def _set_busy(self, busy: bool, queue: bool = False) -> None:
         for w in self._form_widgets:
             w.setEnabled(not busy or (queue and w is self.btn_add_queue))
+        if not busy:
+            self.preset.setEnabled(not is_audio_only(self._ext()))    # solo audio: la calidad de video no aplica
+            self._sync_audio()
         self.btn_export.setEnabled(not busy)
         self.btn_cancel.setText("Cancelar exportación" if busy else "Cerrar")
         self.btn_cancel.setEnabled(True)
+        self.progress.setVisible(busy)
         if busy:
             self.btn_folder.hide()
 
@@ -1012,8 +1673,12 @@ class ExportDialog(QDialog):
         except ValueError as exc:
             QMessageBox.warning(self, APP_TITLE, str(exc))
             return None
+        if self._no_codec:
+            QMessageBox.warning(self, APP_TITLE, "Este equipo no tiene un codificador para este formato: elige otro.")
+            return None
         es = self._gather_enhance()
-        if es.enabled:
+        use_enhance = es.enabled and not is_audio_only(self._ext()) and self._enhance_allowed()
+        if use_enhance:                                  # la casilla se recuerda igual aunque este formato no la use
             plan = plan_for(self.c.project.width // 2 * 2, self.c.project.height // 2 * 2, es)
             if not plan.ok:
                 self.sec_enh.set_open(True)
@@ -1036,13 +1701,24 @@ class ExportDialog(QDialog):
                 return None
         self.settings.set("export_preset", self.preset.currentText())
         self.settings.set("export_container", self.container.currentText())
-        self.settings.set("export_embed_project", self.embed.isChecked())
         self.settings.set("export_dir", os.path.dirname(os.path.abspath(out)))
+        rate = self._rate()
+        if self.rate_mode.count():
+            self.settings.set("export_rate_mode", self.rate_mode.currentData())
+        if rate and self._rate_touched:
+            self.settings.set("export_rate_kbps", rate["kbps"])
+            self.settings.set("export_rate_max_kbps", rate["max_kbps"])
+        self.settings.set("export_audio_kbps", self._audio_choice)
+        audio = self._audio_preset()
+        self.settings.set("export_audio_rate", audio["rate"])
+        self.settings.set("export_audio_channels", audio["channels"])
+        self.settings.set("export_audio_bits", audio["bits"])
+        a_rate, a_ch, a_bits = self._audio_settings()
         el.store_last_look(self.settings, es)
-        options = render_options(self.preset.currentText(), self.hw_profile, self.hw_mode)
-        if self._ext() == ".cat" and self.embed.isChecked():
-            options["embed_project"] = True
-        if es.enabled:
+        options = render_options(self.preset.currentText(), self.hw_profile, self.hw_mode, rate=rate,
+                                 audio_kbps=self._audio_kbps_now() if self._audio_choice else None,
+                                 audio_rate=a_rate, audio_channels=a_ch, audio_bits=a_bits)
+        if use_enhance:
             options["enhance"] = es
         return out, rng, es, options
 
@@ -1067,6 +1743,41 @@ class ExportDialog(QDialog):
     # ---- cola de exportación ----------------------------------------------------------------------------
 
     @staticmethod
+    def _queue_empty_card() -> QFrame:
+        """La cola vacía: una tarjeta que explica en tres pasos para qué sirve."""
+        from . import icons
+        card = QFrame()
+        card.setObjectName("QueueEmpty")
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(16, 18, 16, 18)
+        lay.setSpacing(12)
+        mark = QLabel()
+        mark.setPixmap(icons.pixmap("list", "#9b6bff", 28))
+        mark.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        mark.setStyleSheet("background: transparent;")
+        lay.addWidget(mark)
+        title = QLabel("La cola está vacía")
+        title.setObjectName("CardHead")
+        title.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        lay.addWidget(title)
+        for n, text in ((1, "Elige los ajustes de un archivo."), (2, "Pulsa «Agregar a la cola»."),
+                        (3, "Repite con otros ajustes y pulsa «Iniciar la cola».")):
+            row = QHBoxLayout()
+            row.setSpacing(10)
+            num = QLabel(str(n))
+            num.setObjectName("Pill")
+            num.setFixedWidth(24)
+            num.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            txt = QLabel(text)
+            txt.setObjectName("Hint")
+            txt.setWordWrap(True)
+            txt.setStyleSheet("background: transparent;")
+            row.addWidget(num, 0, Qt.AlignmentFlag.AlignTop)
+            row.addWidget(txt, 1)
+            lay.addLayout(row)
+        return card
+
+    @staticmethod
     def _small(text: str, tip: str, slot) -> QPushButton:
         b = QPushButton(text)
         b.setToolTip(tip)
@@ -1085,6 +1796,10 @@ class ExportDialog(QDialog):
             self.queue_list.addItem(item.label())
         if self.queue.items:
             self.queue_list.setCurrentRow(max(0, min(keep, len(self.queue.items) - 1)))
+        has_items = bool(self.queue.items)
+        self.queue_empty.setVisible(not has_items)
+        for w in (self.queue_list, self.queue_tools, self.queue_run):
+            w.setVisible(has_items)
         self._queue_selection()
 
     def _queue_selection(self, *_args) -> None:
@@ -1368,6 +2083,7 @@ class ShortcutsDialog(QDialog):
         self.table.setHorizontalHeaderLabels(["Menú", "Acción", "Atajo"])
         self.table.verticalHeader().setVisible(False)
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.table.setColumnWidth(2, 200)                         # cabe «Ctrl+Alt+Shift+…» junto al botón de borrar
         self.edits = {}
         for row, (ident, label, keys) in enumerate(entries):
             menu, _, name = ident.partition("/")
@@ -1376,6 +2092,10 @@ class ShortcutsDialog(QDialog):
                 it.setFlags(Qt.ItemFlag.ItemIsEnabled)
                 self.table.setItem(row, col, it)
             ed = QKeySequenceEdit(QKeySequence(keys[0]) if keys else QKeySequence())
+            ed.setClearButtonEnabled(True)                         # quitar un atajo sin tener que pulsar nada raro
+            inner = ed.findChild(QLineEdit)
+            if inner is not None:
+                inner.setPlaceholderText("Pulsa un atajo")          # el texto de Qt sale en inglés
             self.edits[ident] = ed
             self.table.setCellWidget(row, 2, ed)
         self.filter = QLineEdit()
@@ -1441,6 +2161,16 @@ def show_shortcuts(parent: QWidget) -> None:
     box.exec()
 
 
+def _credits_html() -> str:
+    """Créditos de los modelos abiertos que usa Cat AI: su nombre solo aparece aquí, nunca en las herramientas."""
+    from pyedit import catai, reframe, transcribe
+    from pyedit.enhance import models as enhance_models
+    items = "".join(f"<li>{name} · {lic} · <a href='{url}'>{url}</a></li>" for name, lic, url in
+                    catai.CREDITS + transcribe.CREDITS + reframe.CREDITS + enhance_models.CREDITS)
+    return ("<p><b>Créditos de Cat AI.</b> Cat AI se apoya en modelos abiertos de terceros, con sus licencias:</p>"
+            f"<ul style='color:#b8b8c0'>{items}</ul>")
+
+
 def show_about(parent: QWidget) -> None:
     from . import branding
     box = QMessageBox(parent)
@@ -1452,16 +2182,19 @@ def show_about(parent: QWidget) -> None:
                                                Qt.TransformationMode.SmoothTransformation))
     box.setTextFormat(Qt.TextFormat.RichText)
     box.setText(
-        f"<h3>{APP_TITLE} <span style='color:#f5c400'>{branding.VERSION_LABEL}</span></h3>"
+        f"<h3>{APP_TITLE} <span style='color:#a884ff'>{branding.VERSION_LABEL}</span></h3>"
         f"<p><b>Creado y desarrollado por:</b> César Neftalí Ureña<br>{branding.COPYRIGHT}<br><span style='color:#8a8a93'>Sello: {branding.BRAND}</span></p>"
         "<hr>"
-        "<p>Editor de video multipista con la disposición de un editor profesional: monitores de "
-        "<b>origen</b> y <b>programa</b>, panel <b>Proyecto</b>, <b>Controles del clip</b> y <b>Secuencia</b>.</p>"
+        "<p>Programa profesional de edición de video, <b>libre y gratuito</b>: monitores de "
+        "<b>origen</b> y <b>programa</b>, panel <b>Proyecto</b>, <b>Controles de efectos</b>, <b>Cat Color</b> y <b>Secuencia</b>.</p>"
         "<ul>"
         "<li>Línea de tiempo con pistas de video y audio (puedes añadir más), cuchilla, imán, recorte y ripple.</li>"
         "<li>Monitores de origen (marcas I/O, insertar y sobrescribir) y de programa, con proxies.</li>"
         "<li>Textos, imágenes, subtítulos .srt, fundidos, velocidad, opacidad y volumen.</li>"
-        "<li>Exportación H.264 / H.265 / AV1 con NVENC (GPU NVIDIA) o CPU, y formato propio .cat.</li>"
+        "<li>Exportación a MP4, MOV, MKV, WebM y GIF (H.264, H.265, AV1, VP9, ProRes) con la GPU o la CPU, "
+        "con tasa de bits a elegir, y solo audio (WAV, FLAC, MP3, M4A).</li>"
+        "<li><b>Scratching Cat</b>, seguimiento de objetos y <b>subtítulos automáticos</b> con <b>Cat AI</b>, la IA local del programa: funciona sin conexión, en la GPU o en la CPU.</li>"
         "</ul>"
-        "<p>La vista previa es aproximada; la exportación es la que manda.</p>")
+        + _credits_html() +
+        "<p style='color:#8a8a93'>Software libre bajo la licencia GNU GPL v3 o posterior: puedes usarlo, estudiarlo, cambiarlo y compartirlo. Se ofrece sin ninguna garantía. El texto completo está en el archivo LICENSE.</p>")
     box.exec()

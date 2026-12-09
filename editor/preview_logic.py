@@ -22,7 +22,8 @@ PREVIEW_HEIGHT = 480
 def signature(project: Project, in_out: Optional[Tuple[float, float]] = None) -> str:
     """Huella de TODO lo que cambia la imagen (el audio no cuenta: el monitor sigue usando los clips de audio)."""
     data = project.to_dict()
-    visual = {"w": data["width"], "h": data["height"], "fps": data["fps"], "tracks": data["tracks"],
+    tracks = [{k: v for k, v in t.items() if k != "height_scale"} for t in data["tracks"]]   # el alto en la línea de tiempo es vista
+    visual = {"w": data["width"], "h": data["height"], "fps": data["fps"], "tracks": tracks,
               "clips": [c for c in data["clips"] if c["kind"] in ("video", "image", "text")], "range": list(in_out or [])}
     return hashlib.sha1(json.dumps(visual, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
 

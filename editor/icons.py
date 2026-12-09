@@ -3,13 +3,12 @@ siguen funcionando con su texto de respaldo."""
 from __future__ import annotations
 
 import weakref
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Tuple
 
 from PySide6.QtCore import QByteArray, QRectF, Qt
 from PySide6.QtGui import QIcon, QPainter, QPixmap
 
 from .icon_data import ICONS, svg_for
-from .studio_state import THEMES
 
 try:                                                    # QtSvg viene con PySide6, pero no se asume
     from PySide6.QtSvg import QSvgRenderer
@@ -17,9 +16,10 @@ except Exception:                                       # noqa: BLE001
     QSvgRenderer = None                                 # type: ignore[assignment,misc]
 
 NORMAL = "#c4c4ca"
-HOVER = "#f5c400"          # amarillo del tema al pasar el ratón
-CHECKED = "#0b0b0c"        # sobre fondo amarillo
+HOVER = "#a884ff"          # acento del tema al pasar el ratón
+CHECKED = "#ffffff"        # sobre el fondo del acento
 DISABLED = "#5a5a60"
+LIGHT_BUTTONS: tuple = ()   # botones con fondo de color cuyo ícono va en blanco
 
 _renderers: Dict[Tuple[str, str], "QSvgRenderer"] = {}
 _icons: Dict[Tuple[str, int], QIcon] = {}
@@ -69,16 +69,17 @@ def pixmap(name: str, color: str, size: int, ratio: float = 2.0) -> QPixmap:
     return px
 
 
-def icon(name: str, size: int = 18) -> QIcon:
-    """Ícono con los estados del tema: normal, al pasar el ratón (amarillo), marcado (oscuro sobre amarillo), deshabilitado."""
-    key = (name, size)
+def icon(name: str, size: int = 18, light: bool = False) -> QIcon:
+    """Ícono con los estados del tema: normal, al pasar el ratón (morado claro), marcado (blanco sobre el acento), deshabilitado.
+    light=True: siempre blanco (para botones con fondo de color, como Reproducir)."""
+    key = (name, size, light)
     cached = _icons.get(key)
     if cached is not None:
         return cached
     ic = QIcon()
     if available() and name in ICONS:
-        ic.addPixmap(pixmap(name, NORMAL, size), QIcon.Mode.Normal, QIcon.State.Off)
-        ic.addPixmap(pixmap(name, HOVER, size), QIcon.Mode.Active, QIcon.State.Off)
+        ic.addPixmap(pixmap(name, "#ffffff" if light else NORMAL, size), QIcon.Mode.Normal, QIcon.State.Off)
+        ic.addPixmap(pixmap(name, "#ffffff" if light else HOVER, size), QIcon.Mode.Active, QIcon.State.Off)
         ic.addPixmap(pixmap(name, CHECKED, size), QIcon.Mode.Normal, QIcon.State.On)
         ic.addPixmap(pixmap(name, CHECKED, size), QIcon.Mode.Active, QIcon.State.On)
         ic.addPixmap(pixmap(name, DISABLED, size), QIcon.Mode.Disabled, QIcon.State.Off)
@@ -97,11 +98,12 @@ def apply_icon(button, name: str, fallback_text: str = "", size: int = 18) -> No
 
 
 def _set(button, name: str, fallback_text: str, size: int) -> None:
-    ic = icon(name, size)
+    ic = icon(name, size, light=button.objectName() in LIGHT_BUTTONS)
     if ic.isNull():
         button.setText(fallback_text)
         return
-    button.setText("")
+    if not button.property("icon_with_text"):          # los botones con ícono y nombre conservan el nombre
+        button.setText("")
     button.setIcon(ic)
     from PySide6.QtCore import QSize
     button.setIconSize(QSize(size, size))
@@ -113,3 +115,36 @@ def paint_icon(painter: QPainter, name: str, rect: QRectF, color: str) -> bool:
         return False
     _renderer(name, color).render(painter, rect)
     return True
+
+
+_tool_cursors: dict = {}
+
+
+def tool_cursor(name: str, hot: tuple, mirror: bool = False, size: int = 28):
+    """Cursor con la forma del ícono de la herramienta (cuchilla, lupa…): blanco con un borde oscuro, para verse sobre
+    cualquier clip. `hot` es el punto activo en la rejilla de 24 del ícono (ya volteado si `mirror`)."""
+    from PySide6.QtGui import QCursor, QTransform
+    key = (name, hot, mirror, size)
+    cur = _tool_cursors.get(key)
+    if cur is not None:
+        return cur
+    ratio = 2.0
+    pm = QPixmap(int(size * ratio), int(size * ratio))
+    pm.fill(Qt.GlobalColor.transparent)
+    pm.setDevicePixelRatio(ratio)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    if mirror:
+        p.setTransform(QTransform(-1, 0, 0, 1, size, 0))
+    pad = 2.0
+    inner = size - 2 * pad
+    if available() and name in ICONS:
+        dark = _renderer(name, "#141418")
+        for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, 1), (-1, 1), (1, -1)):
+            dark.render(p, QRectF(pad + dx * 0.9, pad + dy * 0.9, inner, inner))
+        _renderer(name, "#ffffff").render(p, QRectF(pad, pad, inner, inner))
+    p.end()
+    k = inner / 24.0
+    cur = QCursor(pm, int(round(pad + hot[0] * k)), int(round(pad + hot[1] * k)))
+    _tool_cursors[key] = cur
+    return cur

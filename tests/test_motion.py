@@ -1,5 +1,4 @@
 """Controles del clip (pyedit.motion + pyedit.layer): keyframes, curvas, edición y render real con FFmpeg."""
-import math
 import os
 import re
 import subprocess
@@ -520,6 +519,16 @@ class Preview(unittest.TestCase):
         img2 = cv2.imdecode(np.frombuffer(small, np.uint8), cv2.IMREAD_GRAYSCALE)
         self.assertEqual(img2.shape, (90, 160))
         self.assertIsNone(mp.render_still(Project(), 0.0))            # secuencia vacía
+
+    def test_exact_still_draws_a_text_on_screen(self):
+        from editor import motion_preview as mp
+        p = Project(width=320, height=180)
+        p.add_text(0.0, 2.0, text="Hola")
+        png = mp.render_still(p, 0.5, width=320)
+        self.assertTrue(png and png.startswith(b"\x89PNG"))   # el texto va en un archivo con ruta relativa
+        import cv2
+        img = cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_GRAYSCALE)
+        self.assertGreater(int(img.max()), 200)                        # letras blancas sobre negro
 
 
 class PreviewAudio(unittest.TestCase):

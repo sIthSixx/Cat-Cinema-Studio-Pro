@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtCore import QRect
-from PySide6.QtGui import QColor, QImage, QPainter, QPen
+from typing import Optional
+
+from PySide6.QtGui import QColor, QImage, QPainter, QPen, QTransform
 from PySide6.QtWidgets import QLineEdit, QWidget
 
 from . import monitor_logic as ml
@@ -107,7 +109,8 @@ class TimecodeField(QLineEdit):
 
 
 class SafeMarginsOverlay(QWidget):
-    """Líneas de los márgenes seguros (acción 90 %, títulos 80 %) y cruz central sobre la imagen. No recibe el ratón."""
+    """Líneas de los márgenes seguros (acción 90 %, títulos 80 %) y cruz central sobre la imagen; y, en videos
+    verticales, las zonas que tapa la interfaz de las aplicaciones de videos cortos. No recibe el ratón."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -115,7 +118,14 @@ class SafeMarginsOverlay(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self._rect = (0.0, 0.0, 0.0, 0.0)
+        self.margins = False
+        self.apps = False
         self.hide()
+
+    def set_modes(self, margins: bool, apps: bool) -> None:
+        self.margins, self.apps = bool(margins), bool(apps)
+        self.setVisible(self.margins or self.apps)
+        self.update()
 
     def set_frame_rect(self, x: float, y: float, w: float, h: float) -> None:
         self._rect = (x, y, w, h)
@@ -126,6 +136,14 @@ class SafeMarginsOverlay(QWidget):
         if w <= 0 or h <= 0:
             return
         p = QPainter(self)
+        if self.apps:
+            p.setPen(QPen(QColor(248, 113, 113, 170), 1, Qt.PenStyle.DashLine))
+            for rx, ry, rw, rh in ml.app_zones(x, y, w, h):
+                p.fillRect(QRect(int(rx), int(ry), int(rw), int(rh)), QColor(220, 38, 38, 55))
+                p.drawRect(int(rx), int(ry), int(rw), int(rh))
+        if not self.margins:
+            p.end()
+            return
         for (rx, ry, rw, rh), alpha in zip(ml.safe_rects(x, y, w, h), (130, 95)):
             p.setPen(QPen(QColor(255, 255, 255, alpha), 1))
             p.drawRect(int(rx), int(ry), int(rw), int(rh))
@@ -144,6 +162,8 @@ class FramePane(QWidget):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self._img: QImage = QImage()
+        self._live: Optional[QTransform] = None     # al arrastrar escala/posición: el fotograma movido en vivo
+        self._live_opacity = 1.0
         self.hide()
 
     def set_frame(self, data: bytes, w: int, h: int) -> None:
@@ -151,8 +171,20 @@ class FramePane(QWidget):
         self._img = img.copy()                       # copia: los bytes de la caché pueden soltarse
         self.update()
 
+    def set_image(self, img: QImage) -> None:
+        self._img = img
+        self.update()
+
     def image(self) -> QImage:
         return self._img
+
+    def set_live(self, transform: Optional[QTransform], opacity: float = 1.0) -> None:
+        """Pinta el fotograma con una transformación extra (sin esperar a FFmpeg); None = tal cual."""
+        self._live, self._live_opacity = transform, max(0.0, min(1.0, opacity))
+        self.update()
+
+    def live_on(self) -> bool:
+        return self._live is not None
 
     def has_image(self) -> bool:
         return not self._img.isNull()
@@ -162,5 +194,9 @@ class FramePane(QWidget):
         p.fillRect(self.rect(), QColor("#000000"))
         if not self._img.isNull():
             p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+            if self._live is not None:
+                p.setClipRect(self.rect())
+                p.setTransform(self._live)
+                p.setOpacity(self._live_opacity)
             p.drawImage(QRect(0, 0, self.width(), self.height()), self._img)
         p.end()

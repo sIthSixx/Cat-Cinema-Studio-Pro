@@ -1,8 +1,8 @@
 """
 Cat Cinema Studio Pro — editor de video profesional, libre y gratuito.
-Creado por César Neftalí Ureña · Software libre (GNU GPL v3 o posterior, ver LICENSE) · Sello: Vibe Code Lab
+Creado por César Neftalí Ureña · Software libre (GNU GPL v3 o posterior, ver LICENSE) · Sello: Kimera Studios
 
-Para abrirlo: ejecuta ESTE archivo (clic derecho > Run 'cat_cinema_studio_pro' en PyCharm).
+Para abrirlo: python cat_cinema_studio_pro.py
 
 Requisitos:
     pip install PySide6

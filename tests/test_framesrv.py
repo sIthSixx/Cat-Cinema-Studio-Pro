@@ -48,7 +48,7 @@ def wait(cond, timeout=20.0):
 class ServerTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory()
+        cls.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)   # Windows: un FFmpeg recién matado aún tiene el archivo
         cls.red = os.path.join(cls.tmp.name, "red.mp4")
         subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=red:s=320x180:r=25",
                         "-f", "lavfi", "-i", "sine=frequency=440", "-t", "3", "-c:v", "libx264", "-pix_fmt", "yuv420p",
@@ -133,3 +133,103 @@ class GapTest(unittest.TestCase):
         self.assertEqual(errs, [])
         srv.shutdown()
         tmp.cleanup()
+
+
+class EditingTest(unittest.TestCase):
+    """Arrastrar un valor (escala, posición, color…): el visor se actualiza todo el rato y sin saltos hacia atrás."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        cls.src = os.path.join(cls.tmp.name, "t.mp4")
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=25",
+                        "-t", "3", "-c:v", "libx264", "-pix_fmt", "yuv420p", cls.src], check=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def project(self):
+        from pyedit import probe
+        p = Project(width=320, height=180, fps=25)
+        p.insert_media(self.src, probe(self.src), 0, 0.0)
+        return p
+
+    def test_an_older_value_never_replaces_a_newer_one(self):
+        srv = FrameServer()
+        a, b, c = Frame(2, 2, b"a" * 12), Frame(2, 2, b"b" * 12), Frame(2, 2, b"c" * 12)
+        srv._preview(5, a, revision=3, notify=False)
+        srv._preview(6, b, revision=2, notify=False)           # llegó tarde (de un valor anterior)
+        self.assertIs(srv.latest[1], a)
+        srv._preview(7, c, revision=4, notify=False)
+        self.assertEqual(srv.latest[0], 7)
+
+    def test_editing_window_only_after_content_changes(self):
+        p = self.project()
+        srv = FrameServer()
+        srv.configure(p, 0.5, 1)
+        self.assertFalse(srv.editing())                         # la primera vez no es «arrastrar»
+        srv.configure(p, 0.5, 2)
+        self.assertTrue(srv.editing())                          # cambió el contenido: se está arrastrando un valor
+        srv.configure(p, 0.25, 3)
+        self.assertFalse(srv.editing())                         # cambió el tamaño del visor: no
+        srv.configure(p, 0.25, 4)
+        self.assertTrue(srv.editing())
+        srv._edit_until = time.monotonic() - 0.01
+        self.assertFalse(srv.editing())                         # pasado el plazo, vuelve a lo normal
+        srv.shutdown()
+
+    def test_requests_while_editing_are_single_frames_in_parallel(self):
+        from pyedit import framesrv
+        p = self.project()
+        srv = FrameServer()
+        srv.configure(p, 0.5, 1)
+        srv.configure(p, 0.5, 2)                                # modo edición
+        for n in (0, 20, 40):
+            srv.request(n)
+        with srv._lock:
+            starting = [j for j in srv._bursts if not j.done]
+            self.assertLessEqual(len(starting), framesrv.EDIT_PARALLEL)
+            self.assertTrue(all(j.count == 1 for j in starting))  # de uno en uno: llega antes
+            wanted = srv._wanted
+        self.assertIn(wanted, (None, 40))
+        self.assertTrue(wait(lambda: srv.get(40) is not None or (srv.latest and srv.latest[0] == 40)))
+        srv.shutdown()
+
+    def test_still_frames_are_pixel_identical(self):
+        """El fotograma fijo (ffv1, sin pérdida) da exactamente la misma imagen que decodificar el original."""
+        from pyedit import build_render_command
+        p = self.project()
+        stills = []
+
+        def still(clip):
+            out = os.path.join(self.tmp.name, f"s{len(stills)}.mkv")
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{clip.src_in:.3f}", "-i", clip.path,
+                            "-frames:v", "1", "-an", "-sn", "-c:v", "ffv1", out], check=True)
+            stills.append(out)
+            return out
+
+        def render(**kw):
+            with tempfile.TemporaryDirectory() as work:
+                cmd, _ = build_render_command(p, "pipe:1", work, scale=0.5, in_out=(0.4, 0.44), stream="video", **kw)
+                return subprocess.run(cmd, cwd=work, capture_output=True, check=True).stdout
+
+        plain = render()
+        fixed = render(stills=still)
+        self.assertEqual(len(stills), 1)
+        self.assertEqual(len(plain), 160 * 90 * 3)
+        self.assertEqual(plain, fixed)
+
+    def test_second_request_of_the_same_frame_prepares_a_still(self):
+        p = self.project()
+        srv = FrameServer()
+        srv.configure(p, 0.5, 1)
+        clip = p.clips[0]
+        self.assertIsNone(srv._still_for(clip))                 # primera vez: nada
+        self.assertIsNone(srv._still_for(clip))                 # segunda: se prepara en segundo plano
+        self.assertTrue(wait(lambda: srv._still_for(clip) is not None, 15))
+        path = srv._still_for(clip)
+        self.assertTrue(os.path.isfile(path))
+        folder = srv._still_dir
+        srv.shutdown()
+        self.assertFalse(os.path.exists(folder))                # al cerrar no deja nada

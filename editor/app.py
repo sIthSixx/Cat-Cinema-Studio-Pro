@@ -29,6 +29,25 @@ def _prepare_ffmpeg_path(base: str) -> None:
             return
 
 
+def install_qt_spanish(app):
+    """Los textos propios de Qt también en español: Sí/No/Cancelar/Guardar de los avisos, Deshacer/Copiar/Pegar del
+    clic derecho en los campos de texto, «Cerrar pestaña»… Devuelve el traductor instalado (o None)."""
+    from PySide6.QtCore import QLibraryInfo, QTranslator
+    folders = [QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)]
+    try:
+        import PySide6
+        folders.append(os.path.join(os.path.dirname(PySide6.__file__), "translations"))   # versión empaquetada
+    except Exception:                                  # noqa: BLE001
+        pass
+    for folder in folders:
+        tr = QTranslator(app)
+        if folder and tr.load("qtbase_es", folder):
+            app.installTranslator(tr)
+            return tr
+    logging.info("Sin la traducción de Qt al español (se ven en inglés los botones de los avisos)")
+    return None
+
+
 def _ffmpeg_missing() -> bool:
     return not (shutil.which("ffmpeg") and shutil.which("ffprobe"))
 
@@ -119,13 +138,23 @@ def run(argv: Optional[List[str]] = None) -> int:
     from .studio_state import app_data_dir
 
     argv = list(sys.argv if argv is None else argv)
-    data_dir = app_data_dir()
+    base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    exe_dir = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else base
+    selftest = os.environ.get("CAT_CINEMA_SELFTEST") == "1"
+    if selftest:                                           # la prueba no toca los ajustes del usuario
+        import tempfile
+        data_dir = tempfile.mkdtemp(prefix="catcinema_selftest_")
+    else:
+        data_dir = app_data_dir(exe_dir=exe_dir)           # con portable.txt junto al .exe: carpeta «datos» al lado
     logging.basicConfig(filename=os.path.join(data_dir, "cat_cinema_studio_pro.log"), level=logging.INFO,
                         format="%(asctime)s [%(levelname)s] %(message)s", encoding="utf-8")
-    base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     _prepare_ffmpeg_path(base)
 
     app = QApplication(argv)
+    # Estilo base fijo: el de Windows 11 (Qt 6.7+) ignora parte de la hoja de estilo (cajas numéricas, fondos)
+    # y cambiaría según la versión de Windows. Fusion respeta todos los colores del tema.
+    app.setStyle("Fusion")
+    install_qt_spanish(app)
     app.setApplicationName("Cat Cinema Studio Pro")
     app.setOrganizationName("César Ureña")
     icon = branding.window_icon_path()
@@ -143,8 +172,14 @@ def run(argv: Optional[List[str]] = None) -> int:
     window.open_arguments(argv[1:])
     if splash is not None:
         splash.finish(window)
+    if not selftest:
+        from PySide6.QtCore import QTimer
+        QTimer.singleShot(700, window.offer_recovery)       # ¿la vez anterior se cerró mal? ofrece su copia automática
 
-    if _ffmpeg_missing():
+    if selftest:
+        from .selftest import schedule
+        schedule(app, window, data_dir)
+    elif _ffmpeg_missing():
         def warn() -> None:
             QMessageBox.warning(
                 window, "Cat Cinema Studio Pro — falta FFmpeg",

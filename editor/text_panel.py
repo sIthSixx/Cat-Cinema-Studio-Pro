@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import List
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QMessageBox, QPushButton,
+from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QMenu, QMessageBox, QPushButton,
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from pyedit import EditorError, srt
@@ -26,19 +26,26 @@ class TextPanel(QWidget):
         lay.setContentsMargins(6, 6, 6, 6)
         lay.setSpacing(6)
         row = QHBoxLayout()
-        self.btn_add = QPushButton("Añadir texto")
+        self.btn_add = QPushButton("Añadir")
         self.btn_add.setToolTip("Nuevo texto en el cabezal")
-        self.btn_import = QPushButton("Importar subtítulos…")
-        self.btn_import.setToolTip("Convierte un archivo .srt o .vtt en textos de la pista V3")
-        self.btn_export = QPushButton("Exportar subtítulos…")
-        self.btn_export.setToolTip("Guarda los textos de la secuencia como archivo .srt o .vtt")
+        # importar y exportar van juntos en un botón con menú: cuatro botones largos no caben en un panel estrecho
+        self.btn_subs = QPushButton("Subtítulos ▾")
+        self.btn_subs.setToolTip("Importar o exportar subtítulos (.srt / .vtt)")
+        subs = QMenu(self.btn_subs)
+        self.act_import = subs.addAction("Importar .srt / .vtt…")
+        self.act_import.setToolTip("Convierte un archivo .srt o .vtt en textos de la pista V3")
+        self.act_export = subs.addAction("Exportar .srt / .vtt…")
+        self.act_export.setToolTip("Guarda los textos de la secuencia como archivo .srt o .vtt")
+        self.btn_subs.setMenu(subs)
         self.btn_delete = QPushButton("Eliminar")
-        for b in (self.btn_add, self.btn_import, self.btn_export, self.btn_delete):
+        for b in (self.btn_add, self.btn_subs, self.btn_delete):
+            b.setMinimumWidth(b.sizeHint().width())
             row.addWidget(b)
         row.addStretch(1)
         lay.addLayout(row)
         self.lbl = QLabel("")
         self.lbl.setObjectName("Hint")
+        self.lbl.setWordWrap(True)
         lay.addWidget(self.lbl)
         self.table = QTableWidget(0, 3)
         self.table.setHorizontalHeaderLabels(["Inicio", "Fin", "Texto"])
@@ -52,8 +59,8 @@ class TextPanel(QWidget):
         lay.addWidget(self.table, 1)
 
         self.btn_add.clicked.connect(lambda checked=False: self.add_text())
-        self.btn_import.clicked.connect(lambda checked=False: self.import_srt())
-        self.btn_export.clicked.connect(lambda checked=False: self.export_srt())
+        self.act_import.triggered.connect(lambda checked=False: self.import_srt())
+        self.act_export.triggered.connect(lambda checked=False: self.export_srt())
         self.btn_delete.clicked.connect(lambda checked=False: self.delete_selected())
         self.table.itemChanged.connect(self._edited)
         self.table.cellClicked.connect(self._clicked)

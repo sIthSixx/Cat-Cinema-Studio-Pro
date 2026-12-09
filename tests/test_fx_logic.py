@@ -75,8 +75,48 @@ class Eyedropper(unittest.TestCase):
         self.assertEqual(fl.hue_name("#ffffff"), "Blanco")
         self.assertEqual(fl.hue_name("#101010"), "Negro")
         self.assertEqual(fl.suggest_key("#00ff00")["mode"], "chroma")
-        self.assertEqual(fl.suggest_key("#c8a080")["mode"], "color")
+        self.assertEqual(fl.suggest_key("#c8a080")["mode"], "chroma")       # cualquier color con tono va por croma
+        self.assertEqual(fl.suggest_key("#c2c1c1")["mode"], "color")        # blanco / gris / negro: color exacto
         self.assertGreater(fl.suggest_key("#00ff00")["despill"], 0)
+        self.assertEqual(fl.suggest_key("#c81e23")["despill"], 0)
+        self.assertLess(fl.suggest_key("#20942f")["similarity"], fl.key_chroma_distance("#20942f") * 0.6)
+
+    def test_the_eyedropper_key_works_with_any_color(self):
+        """Fondo de un color con luz desigual + sujeto (camiseta gris oscura y cara): se quita el fondo y se queda el
+        sujeto, sea el fondo verde, azul, rojo, amarillo, naranja, magenta, cian o violeta."""
+        import random
+        import shutil
+        import subprocess
+        from pyedit import effects
+        if not shutil.which("ffmpeg"):
+            self.skipTest("sin ffmpeg")
+        w, h = 96, 54
+        rnd = random.Random(3)
+
+        def inside(x, y):
+            return ((x - 48) / 18) ** 2 + ((y - 33) / 21) ** 2 < 1
+        for rgb in ((40, 180, 60), (30, 70, 200), (200, 30, 35), (230, 200, 30), (235, 120, 20), (200, 40, 170),
+                    (30, 190, 200), (110, 50, 190)):
+            buf = bytearray()
+            for y in range(h):
+                for x in range(w):
+                    if inside(x, y):
+                        px = (205, 150, 120) if (x - 48) ** 2 + (y - 21) ** 2 < 64 else (60, 60, 70)
+                    else:
+                        k = 0.8 + 0.35 * x / w
+                        px = tuple(c * k for c in rgb)
+                    buf += bytes(max(0, min(255, int(c + rnd.gauss(0, 5)))) for c in px)
+            pick = "#%02x%02x%02x" % tuple(buf[(27 * w + 10) * 3 + i] for i in range(3))
+            p = {d.key: d.default for d in effects.get("chroma_key").params}
+            p.update(fl.suggest_key(pick))
+            chain = ",".join(i for i in effects._chroma_key(p, type("C", (), {"scale": 1.0})()) if isinstance(i, str))
+            out = subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}",
+                                  "-i", "pipe:0", "-vf", "format=yuv444p," + chain + ",format=rgba", "-f", "rawvideo",
+                                  "-pix_fmt", "rgba", "pipe:1"], input=bytes(buf), capture_output=True, check=True).stdout
+            bg = [out[(y * w + x) * 4 + 3] for y in range(h) for x in range(w) if not inside(x, y)]
+            fg = [out[(y * w + x) * 4 + 3] for y in range(h) for x in range(w) if inside(x, y)]
+            self.assertLess(sum(bg) / len(bg), 255 * 0.05, f"{rgb}: el fondo no se quitó")
+            self.assertGreater(sum(fg) / len(fg), 255 * 0.9, f"{rgb}: se comió al sujeto")
 
 
 class Editor(unittest.TestCase):

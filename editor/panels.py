@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import os
-from typing import Dict, List, Optional
+from typing import List, Optional
 
 from PySide6.QtCore import QMimeData, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QIcon, QPixmap
@@ -48,19 +48,42 @@ class MediaList(QListWidget):
         self.setIconSize(QSize(64, 36))
         self.setUniformItemSizes(True)
 
+    CELL_MIN = 118                            # ancho mínimo de una miniatura en la cuadrícula
+
     def set_icon_view(self, on: bool) -> None:
         if on:
             self.setViewMode(QListView.ViewMode.IconMode)
-            self.setIconSize(QSize(112, 63))
-            self.setGridSize(QSize(128, 98))
             self.setMovement(QListView.Movement.Static)
             self.setResizeMode(QListView.ResizeMode.Adjust)
             self.setWordWrap(True)
+            self._fit_grid()
         else:
             self.setViewMode(QListView.ViewMode.ListMode)
             self.setIconSize(QSize(64, 36))
             self.setGridSize(QSize())
             self.setWordWrap(False)
+
+    def _fit_grid(self) -> None:
+        """Cuadrícula que llena el ancho del panel: columnas iguales, sin hueco sobrante a la derecha."""
+        if self.viewMode() != QListView.ViewMode.IconMode:
+            return
+        # Del ancho del propio widget (no del visor): así aparecer/desaparecer la barra de desplazamiento no cambia la
+        # cuadrícula y no hay un vaivén de redimensiones. El margen evita que la última columna salte de fila.
+        bar = self.style().pixelMetric(self.style().PixelMetric.PM_ScrollBarExtent)
+        width = max(self.CELL_MIN, self.width() - 2 * self.frameWidth() - bar - 10)
+        cols = max(1, width // self.CELL_MIN)
+        cell = width // cols
+        icon_w = cell - 14
+        icon = QSize(icon_w, icon_w * 9 // 16)
+        grid = QSize(cell, icon.height() + 2 * self.fontMetrics().height() + 12)
+        if icon != self.iconSize():
+            self.setIconSize(icon)
+        if grid != self.gridSize():
+            self.setGridSize(grid)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._fit_grid()
 
     def mimeTypes(self):
         return ["text/uri-list", MIME_MEDIA, MIME_BIN]
@@ -109,8 +132,12 @@ class MediaList(QListWidget):
         event.accept()
 
 
-def _button(text: str, tip: str, slot) -> QPushButton:
+def _button(text: str, tip: str, slot, icon_name: str = "") -> QPushButton:
     b = QPushButton(text)
+    b.setObjectName("PanelAction")
+    if icon_name:
+        from .icons import icon as ui_icon
+        b.setIcon(ui_icon(icon_name, 16))
     b.setToolTip(tip)
     b.clicked.connect(lambda checked=False: slot())
     return b
@@ -134,6 +161,7 @@ class BinView(QWidget):
 
         self.search = QLineEdit()
         self.search.setPlaceholderText("Buscar en el proyecto…")
+        self.search.setMinimumWidth(60)
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(lambda _t: self.refresh())
         self.btn_up = QToolButton()
@@ -143,7 +171,7 @@ class BinView(QWidget):
         self.btn_up.clicked.connect(lambda checked=False: panel.go_up(self))
         self.btn_list = self._view_button("list", "☰", "Vista de lista")
         self.btn_icons = self._view_button("grid", "▦", "Vista de iconos")
-        self.btn_list.setChecked(True)
+        self.btn_icons.setChecked(True)                     # miniaturas en cuadrícula: se ve qué es cada medio
         self.btn_list.clicked.connect(lambda checked=False: self._set_icon_view(False))
         self.btn_icons.clicked.connect(lambda checked=False: self._set_icon_view(True))
         self.btn_new_bin = QToolButton()
@@ -167,14 +195,35 @@ class BinView(QWidget):
         box.setContentsMargins(4, 4, 4, 4)
         box.addWidget(self.crumbs)
         box.addLayout(head)
+        self.list.setMinimumHeight(72)                      # en un panel bajito la lista sigue viéndose
         box.addWidget(self.list, 1)
         box.addWidget(self.count)
-        row = QHBoxLayout()
-        for b in (_button("Importar", "Importar archivos a este contenedor (Ctrl+I)", lambda: panel.import_requested.emit(self.bin_id)),
-                  _button("A la secuencia", "Añadir los seleccionados al final de la secuencia", panel.add_selected_to_end),
-                  _button("Quitar", "Quitar del proyecto (no borra el archivo)", panel.remove_selected)):
+        self.actions = QWidget()                            # se esconde si el panel es muy bajo (ver resizeEvent)
+        row = QHBoxLayout(self.actions)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.action_buttons = [
+            _button("Importar", "Importar archivos a este contenedor (Ctrl+I)", lambda: panel.import_requested.emit(self.bin_id), "import"),
+            _button("A la secuencia", "Añadir los seleccionados al final de la secuencia", panel.add_selected_to_end, "plus"),
+            _button("Quitar", "Quitar del proyecto (no borra el archivo)", panel.remove_selected, "trash")]
+        for b in self.action_buttons:
+            b.setProperty("label", b.text())
+            b.setMinimumWidth(40)                           # en estrecho quedan solo los iconos (ver resizeEvent)
             row.addWidget(b)
-        box.addLayout(row)
+        box.addWidget(self.actions)
+        self.list.set_icon_view(True)
+
+    def resizeEvent(self, event) -> None:
+        """En un panel muy bajo, primero va la lista: los botones (también en el menú Archivo y el clic derecho) y el
+        contador se esconden en vez de aplastarse unos sobre otros."""
+        super().resizeEvent(event)
+        h = event.size().height()
+        self.actions.setVisible(h >= 230)
+        self.count.setVisible(h >= 190)
+        narrow = event.size().width() < self.WIDE_ACTIONS             # en una columna estrecha, solo los iconos
+        for b in self.action_buttons:
+            b.setText("" if narrow and not b.icon().isNull() else b.property("label"))
+
+    WIDE_ACTIONS = 400                                     # ancho desde el que los botones llevan su nombre
 
     @staticmethod
     def _view_button(icon_name: str, glyph: str, tip: str) -> QToolButton:
@@ -198,6 +247,7 @@ class BinView(QWidget):
             self.list.bin_id = ""
         view = pl.project_view(project, self.bin_id, self.search.text())
         self.crumbs.setText("  ›  ".join(name for _id, name in view.crumbs))
+        self.crumbs.setVisible(bool(self.bin_id))           # en la raíz la ruta solo diría «Proyecto» otra vez
         self.btn_up.setEnabled(bool(self.bin_id))
         self.list.clear()
         for b in view.bins:
@@ -232,6 +282,7 @@ class ProjectPanel(QWidget):
         self.cache = cache
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
+        self.tabs.setTabBarAutoHide(True)                   # con un solo contenedor abierto no hace falta la pestaña
         self.tabs.setTabsClosable(True)
         self.tabs.tabCloseRequested.connect(self._close_tab)
         self.tabs.currentChanged.connect(lambda _i: self._emit_selection())

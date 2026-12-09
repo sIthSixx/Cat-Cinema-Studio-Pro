@@ -1,5 +1,4 @@
 """La secuencia adopta el formato del primer video + exportación real de extremo a extremo (necesita FFmpeg)."""
-import os
 import subprocess
 import sys
 import tempfile
@@ -153,6 +152,20 @@ class ExportIntegrationTests(Base):
         c.extract_range()
         out = self.render(c)
         self.assertAlmostEqual(probe(out).duration, 2.0, delta=0.3)
+
+    def test_audio_only_export_mixes_every_track(self):
+        c = self.ctl()
+        c.insert_media(self.p("hd25.mp4"), 0, 0.0)                # 3 s con tono de 440 Hz
+        c.insert_media(self.p("tono.wav"), c.project.first_track("audio") + 1, 0.0)   # 4 s en otra pista
+        for ext, codec in ((".wav", "pcm_s16le"), (".mp3", "mp3"), (".m4a", "aac")):
+            out = render_project(c.project, self.p("mezcla" + ext))
+            info = probe(out)
+            self.assertFalse(info.has_video, ext)
+            self.assertEqual((info.acodec, info.sample_rate, info.channels), (codec, 48000, 2), ext)
+            self.assertAlmostEqual(info.duration, 4.0, delta=0.15)
+            self.assertGreater(loudness(out, 3.2, 0.5), -30, ext)   # al final solo suena la segunda pista
+        out = render_project(c.project, self.p("tramo.wav"), in_out=(1.0, 2.5))
+        self.assertAlmostEqual(probe(out).duration, 1.5, delta=0.1)
 
     def test_gpu_profile_without_a_gpu_still_exports_via_fallback(self):
         """Un perfil que cree tener NVENC (pero la máquina no lo tiene) debe terminar igual gracias al respaldo en CPU."""

@@ -10,6 +10,8 @@ Tipos: disolvencia cruzada, fundido a negro, barridos (4 direcciones) y deslizam
 """
 from __future__ import annotations
 
+import math
+
 from dataclasses import dataclass
 from typing import Dict, Iterable, List, Optional, Tuple
 
@@ -61,7 +63,7 @@ class Plan:
 
 
 def _visual(c) -> bool:
-    return c.kind in ("video", "image") and c.enabled
+    return c.kind in ("video", "image", "nest") and c.enabled
 
 
 def previous_adjacent(clips: Iterable, clip) -> Optional[object]:
@@ -114,6 +116,51 @@ def plan(clips: List) -> Dict[str, Plan]:
             if p.tout is None:
                 p.tout = (tout["type"], min(tout["dur"], c.duration))
     return {k: v for k, v in out.items() if v.active}
+
+
+def windows(clips: List) -> List[Tuple[float, float]]:
+    """Tramos de la secuencia (inicio, fin) que ocupa cada transición, con la misma cuenta que plan()."""
+    out: List[Tuple[float, float]] = []
+    for c in clips:
+        if not _visual(c) or c.duration <= 0:
+            continue
+        tin = clean(getattr(c, "trans_in", None))
+        if tin:
+            prev = previous_adjacent(clips, c)
+            if prev is not None:                           # centrada en el corte (también el fundido a negro)
+                h = min(tin["dur"] / 2.0, c.duration, prev.duration)
+                out.append((c.start - h, c.start + h))
+            else:
+                out.append((c.start, c.start + min(tin["dur"], c.duration)))
+        tout = clean(getattr(c, "trans_out", None))
+        if tout and next_adjacent(clips, c) is None:
+            out.append((c.end - min(tout["dur"], c.duration), c.end))
+    return out
+
+
+def safe_range(clips: List, a: float, b: float, fps: float) -> Tuple[float, float]:
+    """Amplía el tramo [a, b] en fotogramas enteros hasta que ningún borde caiga dentro de una transición.
+    Cortar la secuencia dentro de una transición la acorta o la quita, y ese tramo ya no se vería como el
+    render completo (visor en pausa, reproducción por trozos, exportar entre entrada y salida)."""
+    wins = windows(clips)
+    if not wins:
+        return a, b
+    step = 1.0 / max(fps, 1.0)
+    eps = 1e-6
+
+    def outward(t: float, side: int) -> float:
+        for _ in range(4 * len(wins) + 4):                  # transiciones encadenadas: hasta que no quede ninguna
+            hit = next(((s, e) for s, e in wins if s + eps < t < e - eps), None)
+            if hit is None:
+                break
+            edge = hit[0] if side < 0 else hit[1]
+            t += side * math.ceil(abs(t - edge) * max(fps, 1.0) - eps) * step
+        return t
+
+    a2, b2 = outward(a, -1), outward(b, 1)
+    if a2 < 0.0:                                            # nunca antes del inicio, sin perder la rejilla de a
+        a2 = a - math.floor(a * max(fps, 1.0) + eps) * step
+    return a2, b2
 
 
 # --------------------------------------------------------------------------

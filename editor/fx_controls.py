@@ -6,19 +6,19 @@ deslizadores. Todo pasa por FxEditor (un paso de deshacer por ajuste) y el rende
 """
 from __future__ import annotations
 
-import logging
 from typing import Dict, List, Optional
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QToolButton, QVBoxLayout,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QToolButton, QVBoxLayout,
                                QWidget)
 
-from pyedit import EditorError, catcolor, effects, transitions
+from pyedit import catcolor, effects, transitions
 
 from . import fx_logic as fl
 from .controller import Controller
 from .icons import apply_icon
 from .param_widgets import ColorParam, ParamWidget, make_param_widget
+from .scrub_field import ScrubField
 
 
 def _tool(icon: str, glyph: str, tip: str, size: int = 14) -> QToolButton:
@@ -209,13 +209,13 @@ class TransitionBox(QWidget):
             combo.addItem("Ninguna", "")
             for key, label, tip in transitions.TRANSITIONS:
                 combo.addItem(label, key)
-            spin = QDoubleSpinBox()
+            spin = ScrubField(decimals=2)
             spin.setRange(transitions.MIN_DURATION, transitions.MAX_DURATION)
             spin.setSingleStep(0.1)
             spin.setSuffix(" s")
             spin.setValue(transitions.DEFAULT_DURATION)
             combo.currentIndexChanged.connect(lambda _i, s=side: self._changed(s))
-            spin.editingFinished.connect(lambda s=side: self._changed(s))
+            spin.valueChanged.connect(lambda _v, s=side: self._changed(s))
             row = QHBoxLayout()
             row.addWidget(QLabel(text))
             row.addWidget(combo, 1)
@@ -268,7 +268,7 @@ class FxControls(QWidget):
         self.video = FxSection(self, "Efectos de video", "video")
         self.audio = FxSection(self, "Efectos de audio", "audio")
         self.trans = TransitionBox(self)
-        self.hint = QLabel("Selecciona un clip para ver y editar sus efectos.")
+        self.hint = QLabel("Selecciona un clip en la secuencia para animar su movimiento, opacidad y volumen, y para ver sus efectos.")
         self.hint.setObjectName("Hint")
         self.hint.setWordWrap(True)
         root = QVBoxLayout(self)
@@ -285,9 +285,9 @@ class FxControls(QWidget):
         clip = self.c.inspected_clip()
         if clip is None:
             return None, None
-        if clip.kind == "audio":
+        if clip.kind in ("audio", "nest_audio"):
             return None, clip
-        if clip.kind in ("video", "image"):
+        if clip.kind in ("video", "image", "nest", "adjust"):
             return clip, fl_audio(self.c, clip)
         return None, None
 

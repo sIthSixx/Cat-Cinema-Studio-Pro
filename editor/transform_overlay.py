@@ -19,6 +19,7 @@ from pyedit import motion
 from . import controls_logic as cl
 from . import transform_handles as th
 from .controller import Controller
+from .theme import current as theme_current
 
 PROP_ROW = {"pos_x": "pos", "pos_y": "pos", "scale": "scale", "scale_w": "scale_w", "rotation": "rotation",
             "anchor_x": "anchor", "anchor_y": "anchor"}
@@ -32,12 +33,15 @@ class TransformOverlay(QWidget):
         self.c = controller
         self.stage = stage
         self.enabled = True
-        self.accent = QColor("#f5c400")
+        self.accent = QColor(theme_current()["accent"])
         self._drag: Optional[th.DragState] = None
         self._token: Optional[str] = None
         self._clip_id: Optional[str] = None
         self._t_local = 0.0
         self._hover: Optional[str] = None
+        self.on_double_click = None                                   # doble clic sobre un texto: escribir ahí
+        self.text_mover = None                                        # agarrar y mover textos (TextToolOverlay)
+        self._text_drag = False
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setMouseTracking(True)
         controller.subscribe(self._on_event)
@@ -47,6 +51,12 @@ class TransformOverlay(QWidget):
             self.update()
             self.raise_()
 
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        for name in ("ScratchOverlay", "TrackOverlay", "TextToolOverlay"):                # capas que ocupan lo mismo
+            for child in self.findChildren(QWidget, name):
+                child.setGeometry(self.rect())
+
     def set_enabled(self, on: bool) -> None:
         self.enabled = bool(on)
         self.update()
@@ -55,7 +65,7 @@ class TransformOverlay(QWidget):
 
     def _target(self):
         """(clip, geometría, lw, lh, tf, t_local) del clip seleccionado si es de video/imagen y está bajo el cabezal."""
-        if not self.enabled:
+        if not self.enabled or self.c.tool == "scratch":
             return None
         clip = self.c.inspected_clip()
         if clip is None or clip.kind not in ("video", "image"):
@@ -77,6 +87,14 @@ class TransformOverlay(QWidget):
     # ---- dibujo ----------------------------------------------------------------------------------------------
 
     def paintEvent(self, event) -> None:
+        box = self.text_mover.selected_box() if self.text_mover is not None else None
+        if box is not None:                                           # texto seleccionado: su recuadro
+            p = QPainter(self)
+            self.text_mover.paint_moving(p)                           # el texto que arrastras, al instante
+            p.setPen(QPen(self.accent, 1.5, Qt.PenStyle.DashLine))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRect(box)
+            p.end()
         tgt = self._target()
         if tgt is None:
             return
@@ -122,6 +140,10 @@ class TransformOverlay(QWidget):
         if e.button() != Qt.MouseButton.LeftButton:
             e.ignore()
             return
+        if self.enabled and self.text_mover is not None and self.text_mover.begin_move(e.position()):
+            self._text_drag = True                                    # el texto va encima: se agarra antes que el video
+            e.accept()
+            return
         hit = self._hit(e.position())
         if hit is None:
             e.ignore()
@@ -133,10 +155,24 @@ class TransformOverlay(QWidget):
         self._live = {}
         e.accept()
 
+    def mouseDoubleClickEvent(self, e) -> None:
+        if e.button() == Qt.MouseButton.LeftButton and self.on_double_click is not None \
+                and self.on_double_click(e.position()):
+            e.accept()
+            return
+        e.ignore()
+
     def mouseMoveEvent(self, e) -> None:
+        if self._text_drag:
+            self.text_mover.move_to(e.position(), bool(e.modifiers() & Qt.KeyboardModifier.ShiftModifier))
+            e.accept()
+            return
         if self._drag is None:
-            hit = self._hit(e.position())
-            kind = hit[0] if hit else None
+            if self.enabled and self.text_mover is not None and self.text_mover.text_at(e.position()) is not None:
+                kind = "move"                                         # sobre un texto: se puede agarrar
+            else:
+                hit = self._hit(e.position())
+                kind = hit[0] if hit else None
             if kind != self._hover:
                 self._hover = kind
                 self.setCursor(CURSORS.get(kind, Qt.CursorShape.SizeFDiagCursor) if kind else Qt.CursorShape.ArrowCursor)
@@ -163,6 +199,11 @@ class TransformOverlay(QWidget):
             logging.exception("No pude aplicar el arrastre")
 
     def mouseReleaseEvent(self, e) -> None:
+        if self._text_drag:
+            self._text_drag = False
+            self.text_mover.end_move()
+            e.accept()
+            return
         if self._drag is None:
             e.ignore()
             return

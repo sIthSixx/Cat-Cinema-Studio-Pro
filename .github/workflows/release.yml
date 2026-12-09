@@ -1,29 +1,44 @@
-name: Release (Windows)
+name: Compilar y publicar (Windows)
 
-# Compila Cat Cinema Studio Pro para Windows con PyInstaller, le añade FFmpeg y publica el .zip en Releases
-# con la etiqueta v<VERSION de editor/branding.py>. Se lanza al subir una etiqueta vX.YY, al publicar un release
-# o a mano desde la pestaña Actions → «Release (Windows)» → Run workflow.
+# Compila Cat Cinema Studio Pro para Windows y publica en Releases el instalador (.exe) y la versión portable (.zip).
+#
+# - Al subir una etiqueta vX.Y (git tag v2.0 && git push origin v2.0) pasa las pruebas, compila, prueba el .exe
+#   y adjunta los dos archivos al Release de esa etiqueta (lo crea si no existe). La etiqueta debe coincidir con
+#   VERSION de editor/branding.py.
+# - «Run workflow» en la pestaña Actions compila para probar y deja los archivos como artefacto durante 3 días,
+#   sin publicar nada.
 on:
   push:
     tags: ["v*"]
-  release:
-    types: [published]
   workflow_dispatch:
 
 permissions:
   contents: write
 
+env:
+  # FFmpeg fijo (el mismo con el que se prueba el editor). Subirlo es una decisión: hay que volver a probar.
+  FFMPEG_VERSION: "9.0.2"
+  # Motor de Cat AI (CPU y DirectML, que funciona con cualquier GPU). Igual que FFmpeg: subirlo obliga a volver a probar.
+  ONNXRUNTIME_VERSION: "1.24.4"
+  # Paquetes de la compilación, fijos: los mismos con los que se probó la versión.
+  NUMPY_VERSION: "2.5.5"
+  OPENCV_VERSION: "5.1.0.95"
+  PYINSTALLER_VERSION: "6.22.3"
+  # Solo para pasar los modelos de la Mejora de video a ONNX al compilar: no van dentro del programa.
+  TORCH_VERSION: "2.15.0"
+  ONNX_VERSION: "1.23.2"
+
 jobs:
   tests:
-    runs-on: ubuntu-24.04   # FFmpeg 6.1, el mismo con el que se prueba el motor
+    runs-on: ubuntu-24.04   # FFmpeg 6.1 del sistema: el motor tiene que seguir funcionando con versiones viejas
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.13"
       - name: FFmpeg
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
-      - name: Pruebas (motor y lógica)
+      - name: Pruebas (motor y lógica, sin Qt)
         run: |
           pip install numpy opencv-python-headless pillow
           python -m unittest discover -s tests
@@ -31,50 +46,133 @@ jobs:
   windows:
     needs: tests
     runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
     steps:
       - uses: actions/checkout@v4
+
+      - name: Comprobar la versión
+        id: ver
+        run: |
+          $code = (Select-String -Path editor/branding.py -Pattern '^VERSION = "([^"]+)"').Matches[0].Groups[1].Value
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $tag = $env:GITHUB_REF_NAME.TrimStart('v')
+            if ($tag -ne $code) { throw "La etiqueta v$tag no coincide con VERSION = $code (editor/branding.py)" }
+            $label = $tag
+          } else {
+            $label = "prueba-$($env:GITHUB_SHA.Substring(0,7))"
+          }
+          "label=$label" >> $env:GITHUB_OUTPUT
+          Write-Host "VERSION $code -> archivos con '$label'"
+
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.13"
 
       - name: Dependencias
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt numpy opencv-python pyinstaller
-
-      - name: Versión
-        id: ver
-        shell: pwsh
-        run: |
-          $v = (Select-String -Path editor/branding.py -Pattern 'VERSION = "([^"]+)"').Matches[0].Groups[1].Value
-          "version=$v" >> $env:GITHUB_OUTPUT
+          python -m pip install -r requirements.txt numpy==${{ env.NUMPY_VERSION }} opencv-python==${{ env.OPENCV_VERSION }} onnxruntime-directml==${{ env.ONNXRUNTIME_VERSION }} pyinstaller==${{ env.PYINSTALLER_VERSION }}
 
       - name: Compilar con PyInstaller
         run: pyinstaller --noconfirm packaging/cat_cinema_studio_pro.spec
 
-      - name: Añadir FFmpeg
-        shell: pwsh
+      - name: Añadir FFmpeg ${{ env.FFMPEG_VERSION }}
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile ffmpeg.zip
-          Expand-Archive ffmpeg.zip -DestinationPath ffmpeg_src
-          $bin = Get-ChildItem -Path ffmpeg_src -Recurse -Filter ffmpeg.exe | Select-Object -First 1
-          New-Item -ItemType Directory -Force -Path "dist/Cat Cinema Studio Pro/ffmpeg" | Out-Null
-          Copy-Item "$($bin.DirectoryName)/ffmpeg.exe","$($bin.DirectoryName)/ffprobe.exe" "dist/Cat Cinema Studio Pro/ffmpeg/"
-          Get-ChildItem -Path ffmpeg_src -Recurse -Filter LICENSE* | Select-Object -First 1 | Copy-Item -Destination "dist/Cat Cinema Studio Pro/ffmpeg/LICENSE.txt"
+          $v = $env:FFMPEG_VERSION
+          gh release download $v -R GyanD/codexffmpeg -p "ffmpeg-$v-essentials_build.zip"
+          Expand-Archive "ffmpeg-$v-essentials_build.zip" -DestinationPath ffmpeg_src
+          $src = "ffmpeg_src/ffmpeg-$v-essentials_build"
+          $dst = "dist/Cat Cinema Studio Pro/ffmpeg"
+          New-Item -ItemType Directory -Force -Path $dst | Out-Null
+          Copy-Item "$src/bin/ffmpeg.exe", "$src/bin/ffprobe.exe" $dst
+          Copy-Item "$src/LICENSE" "$dst/LICENSE.txt"
+          Copy-Item LICENSE "dist/Cat Cinema Studio Pro/LICENSE.txt"
 
-      - name: Empaquetar
-        shell: pwsh
+      - name: Añadir los modelos de Cat AI
+        # Van dentro del instalador y del zip (unos 950 MB: recorte, seguimiento y voz): Cat AI funciona sin conexión
+        # desde el primer momento.
+        # Revisión fija y SHA-256 comprobado en packaging/fetch_catai.py.
+        run: python packaging/fetch_catai.py "dist/Cat Cinema Studio Pro/catai"
+
+      - name: Añadir los modelos de la Mejora de video
+        # Los pesos publicados de Real-ESRGAN (SHA-256 fijos) pasan a ONNX para Cat AI y se comparan con el original:
+        # si no dan lo mismo, la compilación falla. PyTorch (para CPU) y onnx solo se usan aquí.
         run: |
-          Copy-Item README.md "dist/Cat Cinema Studio Pro/"
-          $zip = "Cat_Cinema_Studio_Pro_${{ steps.ver.outputs.version }}_Windows.zip"
-          Compress-Archive -Path "dist/Cat Cinema Studio Pro" -DestinationPath $zip
-          "ZIP=$zip" >> $env:GITHUB_ENV
+          python -m pip install torch==${{ env.TORCH_VERSION }} --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install onnx==${{ env.ONNX_VERSION }}
+          python packaging/convert_enhance.py "dist/Cat Cinema Studio Pro/catai"
 
-      - name: Publicar el release
-        uses: softprops/action-gh-release@v2
+      - name: Probar el ejecutable
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP 'selftest.log'
+          $env:CAT_CINEMA_SELFTEST = '1'
+          $env:CAT_CINEMA_SELFTEST_LOG = $log
+          $exe = Resolve-Path 'dist/Cat Cinema Studio Pro/Cat Cinema Studio Pro.exe'
+          $p = Start-Process $exe -PassThru
+          if (-not $p.WaitForExit(180000)) { $p.Kill(); throw 'El programa no se cerró solo' }
+          if (Test-Path $log) { Get-Content $log }
+          if ($p.ExitCode -ne 0) { throw "La autoprueba del .exe falló (código $($p.ExitCode))" }
+          if (-not (Select-String -Path $log -Pattern 'SELFTEST OK' -Quiet)) { throw 'El registro no confirma la autoprueba' }
+          $v = (Get-Item $exe).VersionInfo
+          Write-Host "Versión del .exe: $($v.FileVersion) | $($v.CompanyName)"
+
+      - name: Probar el puente para agentes (catcinema-mcp.exe)
+        # Con el editor cerrado tiene que contestar por stdout con un error claro (no colgarse ni fallar).
+        run: |
+          $mcp = 'dist/Cat Cinema Studio Pro/catcinema-mcp.exe'
+          if (-not (Test-Path $mcp)) { throw 'Falta catcinema-mcp.exe en la compilación' }
+          $data = Join-Path $env:RUNNER_TEMP 'mcp-datos'
+          New-Item -ItemType Directory -Force -Path $data | Out-Null
+          $answer = '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | & $mcp --data $data
+          Write-Host $answer
+          if ($answer -notmatch '"id": 1' -or $answer -notmatch '-32000') { throw 'catcinema-mcp.exe no contestó como debe' }
+
+      - name: Instalador y zip portable
+        id: pack
+        run: |
+          $ver = '${{ steps.ver.outputs.label }}'
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = Get-ChildItem "${env:ProgramFiles(x86)}", $env:ProgramFiles -Filter ISCC.exe -Recurse -Depth 2 -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress | Out-Null
+            $iscc = Get-ChildItem "${env:ProgramFiles(x86)}", $env:ProgramFiles -Filter ISCC.exe -Recurse -Depth 2 -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+          }
+          & $iscc "/DAppVersion=$ver" packaging/installer.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup falló' }
+          $installer = "Cat_Cinema_Studio_Pro_v${ver}_Instalador.exe"
+          Move-Item "Output/$installer" .
+
+          # Portable: la marca portable.txt hace que guarde ajustes y caché en la carpeta «datos» de al lado
+          $folder = 'dist/Cat Cinema Studio Pro'
+          Set-Content -Path "$folder/portable.txt" -Encoding utf8 -Value 'Versión portable: los ajustes y la caché se guardan en la carpeta «datos» de esta misma carpeta. Borra este archivo para usar los de tu usuario (AppData).'
+          Copy-Item README.md $folder
+          $zip = "Cat_Cinema_Studio_Pro_v${ver}_Portable.zip"
+          Compress-Archive -Path $folder -DestinationPath $zip
+          "installer=$installer" >> $env:GITHUB_OUTPUT
+          "zip=$zip" >> $env:GITHUB_OUTPUT
+          Get-ChildItem Cat_Cinema_Studio_Pro_v* | Select-Object Name, @{n='MB';e={[math]::Round($_.Length/1MB,1)}}
+
+      - name: Guardar como artefacto (prueba)
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v4
         with:
-          tag_name: v${{ steps.ver.outputs.version }}
-          target_commitish: ${{ github.sha }}
-          name: Cat Cinema Studio Pro ${{ steps.ver.outputs.version }}
-          body_path: packaging/RELEASE_NOTES.md
-          files: ${{ env.ZIP }}
+          name: cat-cinema-prueba
+          path: Cat_Cinema_Studio_Pro_v*
+          retention-days: 3
+
+      - name: Publicar en Releases
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --title "Cat Cinema Studio Pro $($tag.TrimStart('v'))" --notes-file packaging/RELEASE_NOTES.md
+          }
+          gh release upload $tag "${{ steps.pack.outputs.installer }}" "${{ steps.pack.outputs.zip }}" --clobber

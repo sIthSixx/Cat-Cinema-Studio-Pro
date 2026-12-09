@@ -22,6 +22,7 @@ import math
 from typing import List, Optional, Tuple
 
 from . import motion
+from .kinds import PICTURE
 
 MAX_CANVAS = 8192
 
@@ -81,7 +82,7 @@ def _max_abs(clip, prop: str) -> float:
 
 
 def needs_motion(clip) -> bool:
-    return clip.kind in ("video", "image") and not motion.is_default_motion(clip)
+    return clip.kind in PICTURE and not motion.is_default_motion(clip)
 
 
 def opacity_parts(label_in: str, label_out: str, tag: str, clip, w: int, h: int, fps: str, dur: float) -> List[str]:

@@ -4,7 +4,7 @@ Lo usan la línea de tiempo principal y la tira reutilizable (monitor de origen 
 las dos se ven igual y el código no se duplica. La lógica de qué casillas dibujar vive en strip_logic (sin Qt)."""
 from __future__ import annotations
 
-from typing import Dict, Optional, Set, Tuple
+from typing import Callable, Dict, Optional, Set, Tuple
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
@@ -68,8 +68,11 @@ def paint_filmstrip(p: QPainter, store: SheetStore, path: str, x: float, y: floa
 
 
 def paint_wave(p: QPainter, peaks, color: QColor, x: float, top: float, w: float, h: float,
-               vis_x0: float, vis_x1: float, src_in: float, speed: float, pps: float, volume: float = 1.0) -> None:
-    """Onda de audio (una barra por columna de píxeles) con los picos de la caché, recortada a lo visible."""
+               vis_x0: float, vis_x1: float, src_in: float, speed: float, pps: float, volume: float = 1.0,
+               gain_at: Optional[Callable[[float], float]] = None) -> None:
+    """Onda de audio (una barra por columna de píxeles) con los picos de la caché, recortada a lo visible.
+    `gain_at(t)`: ganancia en t segundos desde el inicio del clip (keyframes de volumen y fundidos); si se da, sustituye
+    a `volume` y la onda crece o se encoge siguiendo la curva."""
     if not peaks or h < 4:
         return
     mid = top + h / 2
@@ -84,7 +87,8 @@ def paint_wave(p: QPainter, peaks, color: QColor, x: float, top: float, w: float
         if i0 >= len(peaks):
             break
         i1 = max(i0 + 1, int(s1 * PEAKS_PER_SECOND))
-        val = min(1.0, max(peaks[i0:i1] or [0.0]) * max(volume, 0.0))   # la onda refleja el volumen del clip
+        g = gain_at((col + 0.5 - x) / pps) if gain_at is not None else volume
+        val = min(1.0, max(peaks[i0:i1] or [0.0]) * max(g, 0.0))        # la onda refleja el volumen del clip
         half = max(0.6, val * amp)
         p.drawLine(QPointF(col + 0.5, mid - half), QPointF(col + 0.5, mid + half))
         col += 1

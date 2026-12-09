@@ -1,4 +1,4 @@
-"""Temas: se conservan los de la v1 y el nuevo Negro Cyber (sin importar Qt)."""
+"""Temas: se conservan los de la v1 y el nuevo Black Cat Cinema (sin importar Qt)."""
 import sys
 import unittest
 from pathlib import Path
@@ -13,20 +13,31 @@ class Themes(unittest.TestCase):
     def test_v1_themes_still_exist(self):
         self.assertIn("Gris Profesional", THEMES)
         self.assertIn("OLED Absoluto", THEMES)
-        self.assertEqual(THEMES[0], "Negro Cyber")                         # el nuevo es el predeterminado
+        self.assertEqual(THEMES[0], "Black Cat Cinema")                         # el nuevo es el predeterminado
 
-    def test_v1_palettes_keep_their_look(self):
-        gris = theme.timeline_palette("Gris Profesional")
-        self.assertEqual(gris["bg"], "#1b1b1b")
-        self.assertEqual(gris["video"], "#5877b8")
-        self.assertIn("#2d8ceb", theme.build_stylesheet("Gris Profesional"))
+    def test_three_backgrounds_one_identity(self):
+        self.assertEqual(theme.timeline_palette("Gris Profesional")["bg"], "#1a191d")
         self.assertIn("#000000", theme.build_stylesheet("OLED Absoluto"))
+        for name in THEMES:                                           # morado y rojo en los tres; nada de azul ni amarillo
+            css = theme.build_stylesheet(name)
+            self.assertIn("#9b6bff", css)
+            self.assertIn("#e8233f", css)
+            for old in ("#2d8ceb", "#f5c400", "#facc15"):
+                self.assertNotIn(old, css, name)
 
-    def test_new_theme_is_yellow_with_red_audio(self):
-        pal = theme.timeline_palette("Negro Cyber")
-        self.assertEqual(pal["video"], "#f5c400")
-        self.assertEqual(pal["audio"], "#ff2d55")
-        self.assertNotIn("#2d8ceb", theme.build_stylesheet("Negro Cyber"))
+    def test_clips_purple_video_and_red_audio(self):
+        pal = theme.timeline_palette("Black Cat Cinema")
+        self.assertEqual(pal["video"], "#6c4bdc")
+        self.assertEqual(pal["audio"], "#b8233c")
+        self.assertNotEqual(pal["playhead"], pal["video"])                 # el cabezal destaca sobre los clips
+
+    def test_check_mark_is_optional(self):
+        self.assertNotIn("url(", theme.build_stylesheet("Black Cat Cinema"))
+        self.assertIn("url(C:/x/check.svg)", theme.build_stylesheet("Black Cat Cinema", "C:" + chr(92) + "x" + chr(92) + "check.svg"))
+        css = theme.build_stylesheet("Black Cat Cinema", "C:" + chr(92) + "x" + chr(92) + "check.svg")
+        self.assertIn("url(C:/x/down.svg)", css)                         # flechas de desplegables y números
+        self.assertIn("url(C:/x/up.svg)", css)
+        self.assertEqual(set(theme.ui_svgs()), {"check.svg", "down.svg", "up.svg"})
 
     def test_every_theme_has_every_key(self):
         keys = set(theme.timeline_palette(THEMES[0]))
@@ -51,7 +62,7 @@ class Themes(unittest.TestCase):
             path = os.path.join(d, "s.json")
             write_json_atomic(path, {"theme": "Gris Profesional", "default_volume": 0.5})       # sin ui_version: viene de la beta 0.0
             s = Settings(path)
-            self.assertEqual(s.get("theme"), "Negro Cyber")
+            self.assertEqual(s.get("theme"), "Black Cat Cinema")
             self.assertAlmostEqual(s.volume(), 0.5)                                            # lo demás se conserva
             s.update({"theme": "Gris Profesional"})
             s.save()

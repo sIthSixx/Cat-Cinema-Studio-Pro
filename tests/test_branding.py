@@ -21,12 +21,12 @@ class Branding(unittest.TestCase):
         self.assertGreaterEqual(width, 600)
         self.assertGreaterEqual(height, 300)
 
-    def test_credits_mention_vibe_code_lab(self):
+    def test_credits_and_label(self):
         self.assertIn("César", branding.CREDITS)
         self.assertIn("GPL", branding.COPYRIGHT)
         self.assertEqual(branding.LICENSE, "GPL-3.0-or-later")
-        self.assertEqual(branding.BRAND, "Vibe Code Lab")
-        self.assertNotIn("Vibe Code Lab", branding.CREDITS)               # la marca no figura como dueña ni desarrolladora
+        self.assertEqual(branding.BRAND, "Kimera Studios")
+        self.assertNotIn("Kimera Studios", branding.CREDITS)               # la marca no figura como dueña ni desarrolladora
         self.assertNotIn("Bytecode", branding.CREDITS + branding.COPYRIGHT)
         self.assertTrue(branding.window_icon_path().endswith((".ico", ".png")))
 

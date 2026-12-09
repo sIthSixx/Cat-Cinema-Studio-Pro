@@ -50,14 +50,15 @@ class PropSpec:
 
 
 PROPS: Dict[str, PropSpec] = {p.name: p for p in (
-    PropSpec("pos_x", "Posición X", 0.0, -4.0, 4.0, "", ("video", "image")),
-    PropSpec("pos_y", "Posición Y", 0.0, -4.0, 4.0, "", ("video", "image")),
-    PropSpec("scale", "Escala", 100.0, 1.0, 1000.0, "%", ("video", "image")),
+    # los textos también se mueven y escalan (p. ej. pegados a un seguimiento): desplazamiento desde su posición
+    PropSpec("pos_x", "Posición X", 0.0, -4.0, 4.0, "", ("video", "image", "text")),
+    PropSpec("pos_y", "Posición Y", 0.0, -4.0, 4.0, "", ("video", "image", "text")),
+    PropSpec("scale", "Escala", 100.0, 1.0, 1000.0, "%", ("video", "image", "text")),
     PropSpec("scale_w", "Escala ancho", 100.0, 1.0, 1000.0, "%", ("video", "image")),
     PropSpec("rotation", "Rotación", 0.0, -36000.0, 36000.0, "°", ("video", "image")),
     PropSpec("anchor_x", "Punto de anclaje X", 0.0, -4.0, 4.0, "", ("video", "image")),
     PropSpec("anchor_y", "Punto de anclaje Y", 0.0, -4.0, 4.0, "", ("video", "image")),
-    PropSpec("opacity", "Opacidad", 1.0, 0.0, 1.0, "", ("video", "image")),
+    PropSpec("opacity", "Opacidad", 1.0, 0.0, 1.0, "", ("video", "image", "text")),
     PropSpec("volume", "Volumen", 1.0, 0.0, 4.0, "", ("audio",)),
 )}
 

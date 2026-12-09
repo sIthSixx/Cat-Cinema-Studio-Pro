@@ -9,7 +9,7 @@ from dataclasses import asdict, dataclass, fields
 from typing import Any, Dict, Optional, Tuple
 
 TARGETS: Dict[str, Tuple[int, int]] = {"1080p": (1920, 1080), "2K": (2560, 1440), "4K": (3840, 2160)}
-ENGINES = {"ai": "IA (Real-ESRGAN en tu GPU NVIDIA)", "classic": "Clásico (Lanczos, sin IA, funciona sin GPU)"}
+ENGINES = {"ai": "IA de Cat AI (cualquier GPU o el procesador)", "classic": "Clásico (Lanczos, sin IA, funciona sin GPU)"}
 PROFILES = ["General / Real", "General rápido", "Anime / 2D Graphics", "Anime video (rápido)"]
 PROFILE_HELP = {
     "General / Real": "Máxima calidad para video real, juegos y grabaciones de pantalla. Es el más lento.",
@@ -18,6 +18,14 @@ PROFILE_HELP = {
     "Anime video (rápido)": "Anime en video con mejor consistencia entre fotogramas y mucha velocidad.",
 }
 DENOISE_CHOICES = ("Off", "Suave", "Medio")
+# Lo que se ve en la ventana (los valores guardados no cambian, así los ajustes de antes siguen valiendo)
+LABELS = {"Off": "No", "Anime / 2D Graphics": "Anime / gráficos 2D"}
+
+
+def label(value: str) -> str:
+    return LABELS.get(value, value)
+
+
 STAB_CHOICES = ("Off", "Suave", "Medio")
 POWER_MODES = ("Eco", "Equilibrado", "Máximo")
 POWER_PAUSE = {"Eco": 0.6, "Equilibrado": 0.15, "Máximo": 0.0}       # pausa = fracción del tiempo que tardó el fotograma

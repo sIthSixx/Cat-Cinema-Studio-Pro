@@ -6,6 +6,7 @@ La interfaz (effect_controls.py) solo dibuja lo que calcula este módulo.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -38,24 +39,28 @@ ROW_DEFS: Dict[str, RowDef] = {r.key: r for r in (
 def rows_for(clip: TClip, linked_audio: Optional[TClip] = None) -> List[Tuple[RowDef, TClip]]:
     """Filas visibles para el clip y el clip al que pertenece cada una (el volumen de un video vive en su audio)."""
     out: List[Tuple[RowDef, TClip]] = []
-    if clip.kind in ("video", "image"):
+    if clip.kind in ("video", "image", "nest", "adjust"):
         for key in ("pos", "scale"):
             out.append((ROW_DEFS[key], clip))
         if not motion.effective_uniform(clip):
             out.append((ROW_DEFS["scale_w"], clip))
         for key in ("rotation", "anchor", "opacity"):
             out.append((ROW_DEFS[key], clip))
-        if clip.kind == "video" and linked_audio is not None:
+        if clip.kind in ("video", "nest") and linked_audio is not None:
             out.append((ROW_DEFS["volume"], linked_audio))
-    elif clip.kind == "audio":
+    elif clip.kind == "text":                      # posición, escala y opacidad: animarlo o pegarlo a un seguimiento
+        for key in ("pos", "scale", "opacity"):
+            out.append((ROW_DEFS[key], clip))
+    elif clip.kind in ("audio", "nest_audio"):
         out.append((ROW_DEFS["volume"], clip))
     return out
 
 
 def linked_audio_of(project: Project, clip: TClip) -> Optional[TClip]:
-    if clip.kind != "video" or not clip.link:
+    if clip.kind not in ("video", "nest") or not clip.link:
         return None
-    return next((c for c in project.clips if c.link == clip.link and c.kind == "audio"), None)
+    want = "nest_audio" if clip.kind == "nest" else "audio"
+    return next((c for c in project.clips if c.link == clip.link and c.kind == want), None)
 
 
 def local_time(clip: TClip, playhead: float) -> float:
@@ -72,9 +77,23 @@ def to_display(prop: str, value: float, w: int, h: int) -> float:
         return w / 2.0 + value * w
     if prop in ("pos_y", "anchor_y"):
         return h / 2.0 + value * h
-    if prop in ("opacity", "volume"):
+    if prop == "volume":
+        return gain_to_db(value)
+    if prop == "opacity":
         return value * 100.0
     return value
+
+
+DB_FLOOR = -60.0           # por debajo, silencio
+
+
+def gain_to_db(gain: float) -> float:
+    """Ganancia (1 = sin cambio) a decibelios; el silencio se muestra como el suelo de −60 dB."""
+    return DB_FLOOR if gain <= 0.001 else max(DB_FLOOR, 20.0 * math.log10(gain))
+
+
+def db_to_gain(db: float) -> float:
+    return 0.0 if db <= DB_FLOOR + 1e-6 else 10.0 ** (db / 20.0)
 
 
 def from_display(prop: str, shown: float, w: int, h: int) -> float:
@@ -82,7 +101,9 @@ def from_display(prop: str, shown: float, w: int, h: int) -> float:
         return (shown - w / 2.0) / max(w, 1)
     if prop in ("pos_y", "anchor_y"):
         return (shown - h / 2.0) / max(h, 1)
-    if prop in ("opacity", "volume"):
+    if prop == "volume":
+        return db_to_gain(shown)
+    if prop == "opacity":
         return shown / 100.0
     return shown
 
@@ -99,7 +120,7 @@ def soft_range(prop: str, w: int, h: int) -> Tuple[float, float]:
     if prop in ("pos_y", "anchor_y"):
         return -h * 0.5, h * 1.5
     return {"scale": (0.0, 400.0), "scale_w": (0.0, 400.0), "rotation": (-360.0, 360.0),
-            "opacity": (0.0, 100.0), "volume": (0.0, 200.0)}.get(prop, display_range(prop, w, h))
+            "opacity": (0.0, 100.0), "volume": (DB_FLOOR, 12.0)}.get(prop, display_range(prop, w, h))
 
 
 SLIDER_STEPS = 10          # el deslizador trabaja en décimas
@@ -115,11 +136,11 @@ def value_from_slider(pos: int) -> float:
 
 
 def display_step(prop: str) -> float:
-    return {"rotation": 1.0, "scale": 1.0, "scale_w": 1.0, "opacity": 1.0, "volume": 1.0}.get(prop, 1.0)
+    return {"rotation": 1.0, "scale": 1.0, "scale_w": 1.0, "opacity": 1.0, "volume": 0.5}.get(prop, 1.0)
 
 
 def display_suffix(prop: str) -> str:
-    return {"scale": " %", "scale_w": " %", "rotation": " °", "opacity": " %", "volume": " %",
+    return {"scale": " %", "scale_w": " %", "rotation": " °", "opacity": " %", "volume": " dB",
             "pos_x": " px", "pos_y": " px", "anchor_x": " px", "anchor_y": " px"}.get(prop, "")
 
 

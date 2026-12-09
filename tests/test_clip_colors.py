@@ -44,12 +44,10 @@ class ClipColors(unittest.TestCase):
         keys = {"video", "audio", "audio_linked", "audio_wav", "audio_mp3", "audio_other", "image", "textclip"}
         for name in THEMES:
             self.assertTrue(keys <= set(theme.timeline_palette(name)), name)
-        pal = theme.timeline_palette("Negro Cyber")
+        pal = theme.timeline_palette("Black Cat Cinema")
         reds = {pal[k] for k in ("audio", "audio_linked", "audio_wav", "audio_mp3", "audio_other")}
         self.assertEqual(len(reds), 5)                            # todas distinguibles
-        self.assertEqual(pal["video"], "#f5c400")
-        v1 = theme.timeline_palette("Gris Profesional")
-        self.assertEqual(len({v1[k] for k in ("audio", "audio_linked", "audio_wav")}), 1)   # la v1 conserva su look
+        self.assertEqual(pal["video"], "#6c4bdc")
 
 
 class ClipLabels(unittest.TestCase):

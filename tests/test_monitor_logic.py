@@ -46,6 +46,48 @@ class ViewHelpersTest(unittest.TestCase):
         self.assertEqual(ml.still_width(100, 0.125), 160)
 
 
+
+class SequenceFrameRate(unittest.TestCase):
+    """El visor de Programa enseña las imágenes por segundo de la SECUENCIA (hasta lo que da la pantalla)."""
+
+    def test_display_rate_follows_the_sequence(self):
+        from editor.sync_logic import DISPLAY_CAP_HZ, display_rate
+        self.assertEqual(display_rate(24.0, 60.0), 24.0)
+        self.assertAlmostEqual(display_rate(29.97, 60.0), 29.97)
+        self.assertEqual(display_rate(60.0, 60.0), 60.0)
+        self.assertEqual(display_rate(120.0, 60.0), 60.0)            # la pantalla no enseña más de 60
+        self.assertEqual(display_rate(120.0, 144.0), 120.0)
+        self.assertEqual(display_rate(240.0, 240.0), DISPLAY_CAP_HZ)  # tope razonable
+        self.assertEqual(display_rate(120.0, 144.0, light=True), 60.0)
+        self.assertEqual(display_rate(0, 60.0), 30.0)                # secuencia sin fps válido
+        self.assertEqual(display_rate(50.0, 0), 50.0)                # pantalla desconocida: se asume 60 Hz
+
+    def test_tick_is_half_a_frame(self):
+        from editor.sync_logic import tick_interval_ms
+        self.assertEqual(tick_interval_ms(24.0), 16)                 # nunca más lento que ~60 veces por segundo
+        self.assertEqual(tick_interval_ms(60.0), 8)
+        self.assertEqual(tick_interval_ms(120.0), 4)
+        self.assertEqual(tick_interval_ms(500.0), 4)
+
+
+class FollowTheAudio(unittest.TestCase):
+    def test_small_offsets_are_corrected_gently(self):
+        from editor.sync_logic import AUDIO_SYNC_STEP, audio_slew
+        self.assertEqual(audio_slew(0.005), 0.0)                 # imperceptible: no se toca
+        self.assertEqual(audio_slew(-0.1), -AUDIO_SYNC_STEP)     # el audio va detrás: el reloj espera, poco a poco
+        self.assertAlmostEqual(audio_slew(0.02), 0.005)
+        self.assertEqual(audio_slew(1.0), 0.0)                   # desfase grande: lo arregla un salto del audio
+
+    def test_nudge_moves_the_clock_without_jumps(self):
+        from editor.sync_logic import PlayClock
+        now = [10.0]
+        clock = PlayClock(lambda: now[0])
+        clock.start(2.0)
+        now[0] = 11.0
+        clock.nudge(-0.008)
+        self.assertAlmostEqual(clock.now(), 2.992)
+
+
 if __name__ == "__main__":
     unittest.main()
 

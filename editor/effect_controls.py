@@ -16,7 +16,7 @@ from typing import Dict, List, Optional
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
-from PySide6.QtWidgets import (QCheckBox, QDoubleSpinBox, QFrame, QHBoxLayout, QLabel, QMenu, QSlider, QToolButton,
+from PySide6.QtWidgets import (QCheckBox, QFrame, QHBoxLayout, QLabel, QMenu, QToolButton,
                                QVBoxLayout, QWidget)
 
 from pyedit import EditorError, motion
@@ -24,6 +24,8 @@ from pyedit import EditorError, motion
 from . import controls_logic as cl
 from .controller import Controller
 from .icons import apply_icon
+from .scrub_field import ScrubField
+from .theme import current as theme_current
 
 LANE_H = 18
 GROUP_ORDER = ("Movimiento", "Opacidad", "Volumen")
@@ -41,7 +43,7 @@ class KeyLaneWidget(QWidget):
         self.lane = cl.KeyLane()
         self.interps: Dict[float, str] = {}
         self.fps = 25.0
-        self.accent = QColor("#f5c400")
+        self.accent = QColor(theme_current()["accent"])
         self.setFixedHeight(LANE_H)
         self.setMinimumWidth(80)
         self.setMouseTracking(False)
@@ -121,6 +123,7 @@ class RowWidget(QWidget):
         super().__init__(parent)
         self.panel, self.row, self.clip_id = panel, row, clip_id
         self.setObjectName("EffectRow")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)      # fondo propio: se ilumina al pasar el ratón
 
         self.watch = QToolButton()
         self.watch.setObjectName("Tool")
@@ -132,31 +135,26 @@ class RowWidget(QWidget):
         self.label = QLabel(row.label)
         self.label.setMinimumWidth(92)
 
-        self.spins: Dict[str, QDoubleSpinBox] = {}
+        # Valores arrastrables: arrastrar cambia el video en vivo y suelta = un paso de deshacer;
+        # doble clic para escribir. Sustituyen a la caja con flechas + el deslizador de debajo.
+        self.spins: Dict[str, ScrubField] = {}
+        self._dragging = False
+        self._shown = None                  # lo último que se enseñó: si no cambió, no se toca nada (al reproducir)
         for i, prop in enumerate(row.props):
-            sp = QDoubleSpinBox()
+            sp = ScrubField(decimals=1)
             lo, hi = cl.display_range(prop, 1920, 1080)
             sp.setRange(lo, hi)
-            sp.setDecimals(1 if prop in ("rotation", "scale", "scale_w", "opacity", "volume") else 1)
+            sp.setSoftRange(*cl.soft_range(prop, 1920, 1080))
             sp.setSingleStep(cl.display_step(prop))
             sp.setSuffix(cl.display_suffix(prop))
-            sp.setKeyboardTracking(False)
-            sp.setAccelerated(True)
             if row.labels:
                 sp.setPrefix(row.labels[i] + " ")
-            sp.valueChanged.connect(lambda _v, pr=prop: self.panel.on_value_changed(self, pr))
+            sp.setToolTip(f"{row.label}: arrastra para cambiar (Mayús rápido · Ctrl fino), doble clic para escribir")
+            sp.pressed.connect(self._drag_start)
+            sp.live.connect(lambda v, pr=prop: self.panel.on_scrub_live(self, pr, v))
+            sp.released.connect(self._drag_end)
+            sp.valueChanged.connect(lambda _v, pr=prop: self._dragging or self.panel.on_value_changed(self, pr))
             self.spins[prop] = sp
-
-        self.sliders: Dict[str, QSlider] = {}              # deslizadores: arrastrar cambia el video en vivo
-        for prop in row.props:
-            sl = QSlider(Qt.Orientation.Horizontal)
-            lo, hi = cl.soft_range(prop, 1920, 1080)
-            sl.setRange(int(lo * cl.SLIDER_STEPS), int(hi * cl.SLIDER_STEPS))
-            sl.setToolTip(f"{row.label}: arrastra para cambiar el valor")
-            sl.sliderPressed.connect(lambda: self.panel.on_slider_press(self))
-            sl.sliderReleased.connect(lambda: self.panel.on_slider_release(self))
-            sl.valueChanged.connect(lambda v, pr=prop: self.panel.on_slider_changed(self, pr, v))
-            self.sliders[prop] = sl
 
         self.btn_prev = QToolButton()
         self.btn_next = QToolButton()
@@ -186,41 +184,42 @@ class RowWidget(QWidget):
         top.addWidget(self.btn_next)
         top.addWidget(self.btn_reset)
 
-        slide = QHBoxLayout()
-        slide.setContentsMargins(22, 0, 0, 0)
-        slide.setSpacing(6)
-        for sl in self.sliders.values():
-            slide.addWidget(sl, 1)
-
         self.lane = KeyLaneWidget()
         self.lane.seek.connect(lambda t: self.panel.on_lane_seek(self, t))
         self.lane.key_moved.connect(lambda a, b: self.panel.on_key_moved(self, a, b))
         self.lane.key_menu.connect(lambda t, pos: self.panel.on_key_menu(self, t, pos))
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(0, 2, 0, 4)
-        root.setSpacing(2)
+        root.setContentsMargins(6, 4, 6, 4)
+        root.setSpacing(3)
         root.addLayout(top)
-        root.addLayout(slide)
         root.addWidget(self.lane)
 
+    def _drag_start(self) -> None:
+        self._dragging = True
+        self._shown = None
+        self.panel.on_slider_press(self)
+
+    def _drag_end(self) -> None:
+        self._dragging = False
+        self._shown = None
+        self.panel.on_slider_release(self)
+
     def show_state(self, st: cl.RowState, duration: float, playhead: float, fps: float, w: int, h: int) -> None:
-        for prop, sp in self.spins.items():
-            shown = cl.to_display(prop, st.values[prop], w, h)
-            sp.blockSignals(True)
-            try:
-                sp.setValue(shown)
-            finally:
-                sp.blockSignals(False)
-            sl = self.sliders[prop]
-            if not sl.isSliderDown():
-                lo, hi = cl.soft_range(prop, w, h)
-                sl.blockSignals(True)
+        shown = (st, duration, fps, w, h, self._dragging)
+        if shown == self._shown:
+            if self.lane.isVisible():                     # solo se mueve el cabezal dentro de la pista de keyframes
+                self.lane.update_state(duration, st.keys, playhead, st.interps, fps)
+            return                                        # nada más cambió (al reproducir llega 60 veces por segundo)
+        self._shown = shown
+        if not self._dragging:
+            for prop, sp in self.spins.items():
+                sp.setSoftRange(*cl.soft_range(prop, w, h))
+                sp.blockSignals(True)
                 try:
-                    sl.setRange(int(lo * cl.SLIDER_STEPS), int(hi * cl.SLIDER_STEPS))
-                    sl.setValue(cl.slider_from_value(prop, shown, w, h))
+                    sp.setValue(cl.to_display(prop, st.values[prop], w, h))
                 finally:
-                    sl.blockSignals(False)
+                    sp.blockSignals(False)
         self.watch.blockSignals(True)
         self.watch.setChecked(st.animated)
         self.watch.blockSignals(False)
@@ -228,7 +227,7 @@ class RowWidget(QWidget):
         self.btn_prev.setEnabled(st.prev_t is not None)
         self.btn_next.setEnabled(st.next_t is not None)
         self.btn_reset.setEnabled(not st.default)
-        self.lane.setVisible(True)
+        self.lane.setVisible(bool(st.animated or st.keys))   # la pista de keyframes solo si la propiedad está animada
         self.lane.update_state(duration, st.keys, playhead, st.interps, fps)
 
 
@@ -257,6 +256,7 @@ class EffectControls(QWidget):
         self.hint = QLabel("")
         self.hint.setObjectName("Hint")
         self.hint.setWordWrap(True)
+        self.hint.setContentsMargins(8, 6, 8, 6)
         self.body = QVBoxLayout()
         self.body.setContentsMargins(8, 4, 8, 8)
         self.body.setSpacing(0)
@@ -284,6 +284,16 @@ class EffectControls(QWidget):
     def _clip(self):
         return self.c.inspected_clip()
 
+    def _clear_body(self) -> None:
+        """Quita filas, títulos de grupo y la casilla de escala (sin clip no debe quedar nada suelto)."""
+        while self.body.count():
+            item = self.body.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.setParent(None)
+                w.deleteLater()
+        self._rows = []
+
     def _build(self, clip, audio) -> None:
         while self.body.count():
             item = self.body.takeAt(0)
@@ -293,25 +303,32 @@ class EffectControls(QWidget):
                 w.deleteLater()
         self._rows = []
         current_group = None
+        group_lay = None
         for row, owner in cl.rows_for(clip, audio):
-            if row.group != current_group:
+            if row.group != current_group:                 # cada grupo (Movimiento, Opacidad…) es una tarjeta
                 current_group = row.group
+                card = QFrame()
+                card.setObjectName("FxGroup")
+                group_lay = QVBoxLayout(card)
+                group_lay.setContentsMargins(6, 8, 6, 6)
+                group_lay.setSpacing(1)
                 head = QLabel(row.group)
-                head.setStyleSheet("font-weight: bold; padding-top: 8px;")
-                self.body.addWidget(head)
-                line = QFrame()
-                line.setFrameShape(QFrame.Shape.HLine)
-                line.setStyleSheet("color: rgba(255,255,255,40);")
-                self.body.addWidget(line)
+                head.setObjectName("CardHead")
+                head.setContentsMargins(8, 0, 0, 4)
+                group_lay.addWidget(head)
+                if self.body.count():
+                    self.body.addSpacing(8)
+                self.body.addWidget(card)
             rw = RowWidget(self, row, owner.id)
             self._rows.append(rw)
-            self.body.addWidget(rw)
+            group_lay.addWidget(rw)
             if row.key == "scale":
                 chk = QCheckBox("Escala uniforme")
                 chk.setChecked(motion.effective_uniform(clip))
                 chk.toggled.connect(self.on_uniform)
+                chk.setContentsMargins(34, 0, 0, 4)
                 self.uniform_box = chk
-                self.body.addWidget(chk)
+                group_lay.addWidget(chk)
         self.body.addStretch(1)
 
     def refresh(self, force: bool = False) -> None:
@@ -319,20 +336,19 @@ class EffectControls(QWidget):
         if clip is None:
             self._clip_id = None
             self._signature = None
-            self.title.setText("Movimiento y animación")
-            self.hint.setText("Selecciona un clip para animar su posición, escala, rotación, opacidad o volumen.")
-            self.hint.show()
-            for rw in self._rows:
-                rw.hide()
+            self._clear_body()
+            self.title.hide()                              # el aviso de abajo (efectos) ya pide elegir un clip
+            self.hint.hide()
             return
+        self.title.show()
         audio = cl.linked_audio_of(self.c.project, clip)
         rows = cl.rows_for(clip, audio)
         if not rows:
             self._clip_id = clip.id
-            self.hint.setText("Este tipo de clip no tiene controles de movimiento. Sus propiedades están arriba.")
+            self._signature = None
+            self._clear_body()
+            self.hint.setText("Este tipo de clip no tiene controles de movimiento.")
             self.hint.show()
-            for rw in self._rows:
-                rw.hide()
             return
         self.hint.hide()
         signature = (clip.id, clip.kind, motion.effective_uniform(clip), tuple(o.id for _, o in rows))
@@ -407,22 +423,18 @@ class EffectControls(QWidget):
         self._pending_row[key] = rw
         self._timer.start()
 
-    # ---- deslizadores: el video cambia mientras arrastras; un solo paso de deshacer al soltar ---------------
+    # ---- valores arrastrados: el video cambia mientras arrastras; un solo paso de deshacer al soltar ---------------
 
     def on_slider_press(self, rw: RowWidget) -> None:
         self.flush()
         self._slide_token = self.c.begin_drag()
         self._slide_row = rw
 
-    def on_slider_changed(self, rw: RowWidget, prop: str, pos: int) -> None:
+    def on_scrub_live(self, rw: RowWidget, prop: str, shown: float) -> None:
+        """Un valor arrastrado: el video cambia en vivo, todo el arrastre es un solo paso de deshacer."""
         if self._loading:
             return
         proj = self.c.project
-        shown = cl.value_from_slider(pos)
-        sp = rw.spins[prop]
-        sp.blockSignals(True)
-        sp.setValue(shown)
-        sp.blockSignals(False)
         value = cl.from_display(prop, shown, proj.width, proj.height)
         token = getattr(self, "_slide_token", None)
         if token is None or getattr(self, "_slide_row", None) is not rw:      # teclado o rueda: pasa por el agrupador normal

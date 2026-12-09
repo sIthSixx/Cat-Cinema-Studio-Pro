@@ -264,9 +264,9 @@ class InteractionTests(Base):
 
     def test_solo_button_isolates_the_track(self):
         c, v = self.make()
-        n_video = len(c.project.track_indices("video"))
-        self.assertGreaterEqual(n_video, 2)
-        v0, v1 = c.project.track_indices("video")[:2]
+        n_audio = len(c.project.track_indices("audio"))          # el solo es de las pistas de audio
+        self.assertGreaterEqual(n_audio, 2)
+        v0, v1 = c.project.track_indices("audio")[:2]
         bx, by, _, _ = v.button_rect(v0, "solo")
         self.assertEqual(v.hit(bx + 2, by + 2).button, "solo")
         v.press(bx + 2, by + 2)

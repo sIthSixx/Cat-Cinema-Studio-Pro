@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import subprocess
 import tempfile
-from typing import Callable, Optional, Tuple
+from typing import Callable, Optional
 
 from ..core import EditorError, NO_WINDOW, probe
 from ..project import Project, render_project

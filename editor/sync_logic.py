@@ -61,6 +61,43 @@ class PlayClock:
         self._t0 = max(0.0, t)
         self._m0 = self._mono()
 
+    def nudge(self, dt: float) -> None:
+        """Adelanta o atrasa el reloj un poquito sin saltos (para seguir al audio)."""
+        self._t0 = max(0.0, self._t0 + dt)
+
+
+AUDIO_SYNC_DEADBAND = 0.012    # por debajo de 12 ms no se corrige (ni se nota ni merece la pena)
+AUDIO_SYNC_GAIN = 0.25         # cada paso corrige una cuarta parte del desfase (suave, sin tirones)
+AUDIO_SYNC_STEP = 0.008        # y nunca más de 8 ms por paso
+
+
+def audio_slew(err: float) -> float:
+    """Cuánto mover el reloj hacia el audio. `err` = posición del audio − la del reloj (s); negativo = el audio va
+    detrás (el reproductor tarda un poco en arrancar). Desfases grandes no: ahí el audio se recoloca con un salto."""
+    if abs(err) < AUDIO_SYNC_DEADBAND or abs(err) * 1000 > SEEK_TOLERANCE_MS:
+        return 0.0
+    return max(-AUDIO_SYNC_STEP, min(AUDIO_SYNC_STEP, err * AUDIO_SYNC_GAIN))
+
+
+# Reproducción: el visor enseña tantas imágenes por segundo como tenga la SECUENCIA (24, 25, 29,97, 50, 59,94, 60,
+# 120…), sin pasar de lo que la pantalla puede mostrar ni de lo razonable para el equipo. Un clip de 24 fps en una
+# secuencia de 60 se ve a su cadencia (repite fotogramas); uno de 60 en una de 30 se ve a 30: manda la secuencia.
+DISPLAY_CAP_HZ = 120.0         # equipos medios y potentes
+DISPLAY_CAP_LIGHT_HZ = 60.0    # equipos ligeros
+
+
+def display_rate(seq_fps: float, screen_hz: float = 60.0, light: bool = False) -> float:
+    """Imágenes por segundo que el visor de Programa enseña al reproducir."""
+    fps = seq_fps if seq_fps and seq_fps > 0 else 30.0
+    hz = screen_hz if screen_hz and screen_hz >= 24 else 60.0
+    return max(1.0, min(fps, hz, DISPLAY_CAP_LIGHT_HZ if light else DISPLAY_CAP_HZ))
+
+
+def tick_interval_ms(rate: float) -> int:
+    """Cada cuánto mira el reloj la reproducción: la mitad de lo que dura una imagen (así cada una llega a tiempo, con
+    menos de media imagen de error), entre 4 y 16 ms."""
+    return int(max(4, min(16, 500.0 / max(1.0, rate))))
+
 
 def playback_window(duration: float, playhead: float) -> Optional[Tuple[float, float]]:
     """(inicio, fin) al pulsar reproducir. Si el cabezal está al final, arranca desde 0.
@@ -140,7 +177,10 @@ _FIELDS = {
     "video": ["name", "speed", "opacity", "fade_in", "fade_out"],
     "image": ["name", "duration", "opacity", "fade_in", "fade_out"],
     "audio": ["name", "speed", "volume", "fade_in", "fade_out"],
-    "text": ["name", "text", "size", "color", "position", "box", "duration"],
+    "text": ["name", "text", "font", "bold", "italic", "size", "color", "position", "box", "duration"],
+    "nest": ["name", "speed", "opacity", "fade_in", "fade_out"],
+    "nest_audio": ["name", "speed", "volume", "fade_in", "fade_out"],
+    "adjust": ["name", "duration", "opacity", "fade_in", "fade_out"],
 }
 
 

@@ -1,7 +1,6 @@
 """Cola de exportación (SIN Qt): varios trabajos que se renderizan uno tras otro.
 
-Cola con Iniciar / Detener / Quitar terminados,
-escrita a nuestra manera. Cada trabajo guarda una COPIA del proyecto, así que editar mientras se exporta no lo afecta.
+Cola con Iniciar / Detener / Quitar terminados. Cada trabajo guarda una COPIA del proyecto, así que editar mientras se exporta no lo afecta.
 """
 from __future__ import annotations
 

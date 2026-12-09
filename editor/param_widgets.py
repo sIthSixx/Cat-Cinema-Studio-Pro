@@ -1,5 +1,5 @@
 """
-Controles de parámetros de efectos (Qt): deslizador + campo numérico, lista, casilla, color, rueda de color y curvas.
+Controles de parámetros de efectos (Qt): valor arrastrable, lista, casilla, color, rueda de color y curvas.
 
 Todos hablan con quien los usa por las mismas señales:
   pressed()        empezó un arrastre (deslizador, rueda o curva)
@@ -10,21 +10,21 @@ Todos hablan con quien los usa por las mismas señales:
 """
 from __future__ import annotations
 
-import math
 from typing import Any, List, Optional
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (QBrush, QColor, QConicalGradient, QPainter, QPainterPath, QPen, QRadialGradient)
-from PySide6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QDoubleSpinBox, QHBoxLayout, QLabel, QPushButton,
-                               QSlider, QSpinBox, QToolButton, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QHBoxLayout, QLabel, QPushButton, QToolButton,
+                               QWidget)
 
 from pyedit import catcolor
 from pyedit.effects import Param
 
 from . import fx_logic as fl
 from .icons import apply_icon
+from .scrub_field import ScrubField
 
-ACCENT = "#f5c400"
+ACCENT = "#9b6bff"
 
 
 def set_accent(color: str) -> None:
@@ -56,69 +56,72 @@ class ParamWidget(QWidget):
 
 
 class SliderParam(ParamWidget):
-    """Etiqueta + deslizador + campo numérico + restablecer."""
+    """Nombre + valor arrastrable (ScrubField) + restablecer, en una sola fila compacta.
+
+    Arrastrar el número cambia el video en vivo (pressed → live… → released = un paso de deshacer);
+    escribirlo, las flechas o la rueda lo cambian de una vez (committed). El botón ↺ solo aparece si el valor
+    no es el de fábrica."""
 
     def __init__(self, param: Param, parent=None):
         super().__init__(param, parent)
         p = param
         self.label = QLabel(p.label)
-        self.label.setMinimumWidth(110)
-        self.slider = QSlider(Qt.Orientation.Horizontal)
-        self.slider.setRange(0, fl.slider_max(p))
-        if p.kind == "int":
-            self.spin = QSpinBox()
-            self.spin.setRange(int(p.lo), int(p.hi))
-            self.spin.setSingleStep(max(1, int(p.step)))
-        else:
-            self.spin = QDoubleSpinBox()
-            self.spin.setRange(p.lo, p.hi)
-            self.spin.setDecimals(fl.decimals(p))
-            self.spin.setSingleStep(p.step)
-        self.spin.setSuffix(p.unit)
-        self.spin.setKeyboardTracking(False)
-        self.spin.setMinimumWidth(78)
-        self.slider.sliderPressed.connect(self.pressed.emit)
-        self.slider.sliderReleased.connect(self.released.emit)
-        self.slider.valueChanged.connect(self._slid)
-        self.spin.valueChanged.connect(self._typed)
+        self.label.setFixedWidth(124)           # misma columna para todas: las cajas quedan alineadas
+        self.label.setWordWrap(True)            # un nombre largo pasa a dos líneas en vez de empujar la caja
+        self.label.setToolTip(p.label)
+        self.field = ScrubField(decimals=0 if p.kind == "int" else fl.decimals(p))
+        self.field.setRange(p.lo, p.hi)
+        self.field.setSingleStep(max(1, int(p.step)) if p.kind == "int" else p.step)
+        self.field.setSuffix(p.unit)
+        self.field.setValue(p.default if isinstance(p.default, (int, float)) else p.lo)
+        self.spin = self.field                              # nombre de antes (lo usa Sonido esencial)
+        self._dragging = False
+        self.field.pressed.connect(self._drag_start)
+        self.field.live.connect(self.live.emit)
+        self.field.released.connect(self._drag_end)
+        self.field.valueChanged.connect(self._typed)
+        self.btn_reset = self._reset_button()
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 1, 0, 1)
-        lay.setSpacing(5)
+        lay.setSpacing(6)
         lay.addWidget(self.label)
-        lay.addWidget(self.slider, 1)
-        lay.addWidget(self.spin)
-        lay.addWidget(self._reset_button())
+        lay.addWidget(self.field, 1)
+        lay.addWidget(self.btn_reset)
         self._silent = False
+        self._sync_reset()
 
-    def _slid(self, pos: int) -> None:
-        if self._silent:
-            return
-        v = fl.from_slider(self.param, pos)
-        self._silent = True
-        self.spin.setValue(v)
-        self._silent = False
-        if self.slider.isSliderDown():
-            self.live.emit(v)
-        else:                                            # teclado o rueda sobre el deslizador
-            self.committed.emit(v)
+    def _drag_start(self) -> None:
+        self._dragging = True
+        self.pressed.emit()
+
+    def _drag_end(self) -> None:
+        self._dragging = False
+        self._sync_reset()
+        self.released.emit()
 
     def _typed(self, v: float) -> None:
-        if self._silent:
+        self._sync_reset()
+        if self._silent or self._dragging:                 # el final de un arrastre ya lo cuenta released()
             return
-        self._silent = True
-        self.slider.setValue(fl.to_slider(self.param, v))
-        self._silent = False
         self.committed.emit(int(v) if self.param.kind == "int" else float(v))
 
+    def _sync_reset(self) -> None:
+        d = self.param.default
+        at_default = isinstance(d, (int, float)) and abs(self.field.value() - float(d)) < 1e-9
+        sp = self.btn_reset.sizePolicy()
+        sp.setRetainSizeWhenHidden(True)                   # que la fila no baile al aparecer el botón
+        self.btn_reset.setSizePolicy(sp)
+        self.btn_reset.setVisible(not at_default)
+
     def set_value(self, value: Any) -> None:
-        if self.slider.isSliderDown():
+        if self._dragging:
             return
         self._silent = True
         try:
-            self.spin.setValue(value)
-            self.slider.setValue(fl.to_slider(self.param, value))
+            self.field.setValue(value)
         finally:
             self._silent = False
+        self._sync_reset()
 
 
 class ChoiceParam(ParamWidget):

@@ -1,7 +1,7 @@
 """Mezclador de pistas de audio y medidores (Qt). Los faders, el panorama, silenciar y solo cambian el audio exportado de verdad."""
 from __future__ import annotations
 
-from typing import Dict, List, Optional
+from typing import Dict, Optional
 
 from PySide6.QtCore import QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QLinearGradient, QPainter
@@ -48,9 +48,43 @@ class MeterBar(QWidget):
             p.fillRect(QRectF(x, top, bw, h - top), grad)
             p.fillRect(QRectF(x, h * (1.0 - hold.peak), bw, 2), QColor("#ef4444") if hold.clipping else QColor("#e5e7eb"))
         p.setPen(QColor(255, 255, 255, 60))
-        for db in (0, -6, -12, -24, -48):
-            y = h * (1.0 - ml.meter_fraction(10.0 ** (db / 20.0)))
+        for db in SCALE_DB:
+            y = scale_y(db, h)
             p.drawLine(0, int(y), w, int(y))
+        p.end()
+
+
+SCALE_DB = (0, -6, -12, -24, -48)
+
+
+def scale_y(db: float, height: int) -> float:
+    """Altura (px desde arriba) de la raya de `db` en un medidor de `height` px: la usan la barra y su escala."""
+    return height * (1.0 - ml.meter_fraction(10.0 ** (db / 20.0)))
+
+
+class MeterScale(QWidget):
+    """Los números de la escala en dB, cada uno a la altura exacta de su raya en el medidor de al lado."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedWidth(26)
+        self.setMinimumHeight(60)
+
+    def paintEvent(self, event) -> None:
+        p = QPainter(self)
+        p.setPen(QColor(255, 255, 255, 140))
+        font = p.font()
+        if font.pointSizeF() > 0:
+            font.setPointSizeF(max(6.5, font.pointSizeF() - 1.0))
+            p.setFont(font)
+        fm = p.fontMetrics()
+        h = self.height()
+        for db in SCALE_DB:
+            y = scale_y(db, h)
+            text = "0" if db == 0 else f"−{abs(db)}"
+            top = min(max(0.0, y - fm.height() / 2.0), h - fm.height())
+            p.drawText(QRectF(2, top, self.width() - 2, fm.height()),
+                       Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, text)
         p.end()
 
 
@@ -69,6 +103,7 @@ class Strip(QFrame):
         self.btn_s = QPushButton("S")
         for b, tip in ((self.btn_m, "Silenciar la pista (no suena ni se exporta)"),
                        (self.btn_s, "Solo: únicamente suenan las pistas con solo")):
+            b.setObjectName("MixerToggle")
             b.setCheckable(True)
             b.setFixedWidth(28)
             b.setToolTip(tip)
@@ -236,9 +271,9 @@ class MetersPanel(QWidget):
         lay = QHBoxLayout(self)
         lay.setContentsMargins(4, 4, 4, 4)
         lay.addWidget(self.meter)
-        scale = QLabel("0\n\n−6\n\n−12\n\n−24\n\n−48")
-        scale.setObjectName("Hint")
-        lay.addWidget(scale)
+        lay.setSpacing(2)
+        self.scale = MeterScale()
+        lay.addWidget(self.scale)
         self._timer = QTimer(self)
         self._timer.setInterval(50)
         self._timer.timeout.connect(self._tick)

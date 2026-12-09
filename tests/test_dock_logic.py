@@ -14,22 +14,39 @@ class WorkspacesTest(unittest.TestCase):
             tree = d.workspace(name)
             d.validate(tree)
             have = set(d.panels(tree))
-            for core in ("source", "program", "timeline", "tools", "meters", "project"):
-                if name == "Importar" and core == "program":
-                    continue
+            for core in ("timeline", "tools", "meters") + (() if name == "Importar" else ("program",)):
                 self.assertIn(core, have, f"{name} sin {core}")
+
+    def test_each_workspace_brings_only_what_its_task_needs(self):
+        has = lambda name, key: d.contains(d.workspace(name), key)          # noqa: E731
+        self.assertTrue(has("Recorte", "source"))                           # el montaje: Origen junto al Programa
+        self.assertFalse(has("Edición", "source"))
+        self.assertFalse(has("Color", "source"))
+        self.assertTrue(has("Color", "color") and has("Color", "scopes"))
+        self.assertFalse(has("Color", "props") or has("Color", "mixer"))
+        self.assertTrue(has("Audio", "mixer") and has("Audio", "essential"))
+        self.assertFalse(has("Audio", "color") or has("Audio", "source"))
+        names = [n for n in d.WORKSPACES if n not in ("Importar", "Todos los paneles")]
+        sets = {n: frozenset(d.panels(d.workspace(n))) for n in names}
+        self.assertEqual(len(set(sets.values())), len(names), "dos espacios de trabajo con los mismos paneles")
 
     def test_editing_has_the_expected_layout(self):
         t = d.workspace("Edición")
         self.assertTrue(t["v"])                                          # arriba / abajo
         top, bottom = t["a"], t["b"]
         self.assertFalse(top["v"])
-        monitors, right = top["a"], top["b"]
-        self.assertEqual(d.panels(monitors)[:2], ["source", "controls"])
-        self.assertIn("program", d.panels(monitors))
-        self.assertIn("props", d.panels(right))
-        self.assertEqual(d.panels(bottom)[:2], ["project", "browser"])
-        self.assertEqual(d.panels(bottom)[-3:], ["tools", "timeline", "meters"])
+        self.assertEqual(d.panels(top["a"]), list(d.BIN_GROUP))           # Proyecto a la izquierda
+        self.assertEqual(d.panels(top["b"]["a"])[0], "props")            # Propiedades en el medio
+        self.assertEqual(d.panels(top["b"]["b"]), ["program"])          # y el Programa, el más grande
+        self.assertEqual(d.panels(bottom), ["tools", "timeline", "meters"])   # la Secuencia a todo lo ancho
+
+    def test_source_opens_next_to_the_program(self):
+        t = d.open_panel(d.workspace("Edición"), "source")
+        self.assertEqual(d.get(t, d.find_group(t, "source"))["panels"], ["program", "source"])
+        t = d.open_panel(d.workspace("Color"), "props")                   # sin vecino abierto: en el primer grupo
+        self.assertIsNotNone(d.find_group(t, "props"))
+        t = d.open_panel(d.workspace("Edición"), "controls")
+        self.assertIn("props", d.get(t, d.find_group(t, "controls"))["panels"])
 
     def test_all_pages_are_workspaces_and_factory_is_a_fresh_copy(self):
         for p in d.PAGES:
@@ -38,9 +55,28 @@ class WorkspacesTest(unittest.TestCase):
         a["size"]["v"] = 0.1
         self.assertNotEqual(d.workspace("Edición")["size"]["v"], 0.1)
 
+    def test_no_group_has_too_many_tabs(self):
+        def walk(n, name):
+            if n["t"] == "tabs":
+                self.assertLessEqual(len(n["panels"]), d.MAX_TABS, f"{name}: {n['panels']}")
+            else:
+                walk(n["a"], name)
+                walk(n["b"], name)
+        for name in d.WORKSPACES:
+            walk(d.workspace(name), name)
+
+    def test_all_panels_workspace_still_has_every_panel(self):
+        self.assertEqual(sorted(d.panels(d.workspace("Todos los paneles"))), sorted(d.PANEL_KEYS))
+
+    def test_tab_labels(self):
+        self.assertEqual(d.tab_label("controls", "Controles de efectos", alone=False), "Controles")
+        self.assertEqual(d.tab_label("controls", "Controles de efectos", alone=True), "Controles de efectos")
+        self.assertEqual(d.tab_label("project", "Proyecto: Boda", alone=False), "Proyecto")
+        self.assertEqual(d.tab_label("timeline", "Secuencia: Boda", alone=True), "Secuencia: Boda")
+
     def test_thin_columns_are_fixed(self):
         t = d.workspace("Edición")
-        bottom_row = d.get(t, "b")["b"]                                  # Herramientas | (Secuencia | Medidores)
+        bottom_row = d.get(t, "b")                                       # Herramientas | (Secuencia | Medidores)
         self.assertEqual(bottom_row["size"]["mode"], "fixed_a")
         self.assertEqual(bottom_row["b"]["size"]["mode"], "fixed_b")
 
@@ -155,11 +191,11 @@ class SizesTest(unittest.TestCase):
         t = d.workspace("Edición")
         r = d.set_size(t, "", 300, 1000)
         self.assertEqual(r["size"], {"mode": "ratio", "v": 0.3})
-        path = "bb"                                                      # Herramientas | resto
+        path = "b"                                                       # Herramientas | resto
         r = d.set_size(t, path, 80, 1000)
         sub = d.get(r, path)
         self.assertEqual(sub["size"], {"mode": "fixed_a", "v": 80.0})
-        path = "bbb"                                                     # Secuencia | Medidores
+        path = "bb"                                                      # Secuencia | Medidores
         r = d.set_size(t, path, 880, 1000)
         self.assertEqual(d.get(r, path)["size"], {"mode": "fixed_b", "v": 120.0})
         self.assertEqual(t, d.workspace("Edición"))

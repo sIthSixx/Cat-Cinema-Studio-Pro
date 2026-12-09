@@ -90,7 +90,7 @@ class SettingsTests(unittest.TestCase):
         s = st.Settings(self.path)
         self.assertEqual(s.get("theme"), st.THEMES[0])
         self.assertAlmostEqual(s.volume(), 0.8)
-        self.assertTrue(s.get("auto_play"))
+        self.assertFalse(s.get("source_auto_play"))          # Origen no suena solo al abrir un archivo
 
     def test_save_and_reload(self):
         s = st.Settings(self.path)

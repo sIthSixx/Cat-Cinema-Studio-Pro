@@ -4,6 +4,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -79,7 +80,7 @@ class ProfileTests(unittest.TestCase):
         orig = hw._nvidia_smi_path
         hw._nvidia_smi_path = lambda: "nvidia-smi"
         try:
-            prof = hw.build_profile(run)
+            prof = hw.build_profile(run, adapters=[])
         finally:
             hw._nvidia_smi_path = orig
         self.assertTrue(prof.has_nvidia and prof.has_rtx and prof.cuda_decode)
@@ -95,20 +96,20 @@ class ProfileTests(unittest.TestCase):
         orig = hw._nvidia_smi_path
         hw._nvidia_smi_path = lambda: "nvidia-smi"
         try:
-            prof = hw.build_profile(fake_runner(nvenc_ok=()))
+            prof = hw.build_profile(fake_runner(nvenc_ok=()), adapters=[])
         finally:
             hw._nvidia_smi_path = orig
         self.assertTrue(prof.has_nvidia)
         self.assertIsNone(prof.gpu_encoder("h264"))
         self.assertEqual(hw.choose_encoder("h264", prof), "libx264")
-        self.assertIn("NVENC no respondió", prof.summary())
+        self.assertIn("no respondió", prof.summary())
 
     def test_no_gpu_never_probes_nvenc(self):
         run = fake_runner(smi=False)
         orig = hw._nvidia_smi_path
         hw._nvidia_smi_path = lambda: "nvidia-smi"
         try:
-            prof = hw.build_profile(run)
+            prof = hw.build_profile(run, adapters=[])
         finally:
             hw._nvidia_smi_path = orig
         self.assertFalse(prof.has_nvidia)
@@ -122,13 +123,15 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(hw.decode_args(None), [])
 
     def test_missing_nvidia_smi_and_ffmpeg(self):
-        self.assertEqual(hw.detect_gpus(smi=None, runner=lambda *a, **k: 1 / 0) if hw._nvidia_smi_path() else [], [])
-
         def boom(cmd, timeout=8.0):
             raise OSError("no existe")
+
+        with mock.patch.object(hw, "_nvidia_smi_path", return_value=None):     # sin nvidia-smi en el sistema
+            self.assertEqual(hw.detect_gpus(runner=boom), [])
+        self.assertEqual(hw.detect_gpus(runner=boom, smi="nvidia-smi"), [])     # está, pero no arranca
         self.assertEqual(hw.ffmpeg_encoders(boom), [])
         self.assertFalse(hw.probe_encoder("h264_nvenc", boom))
-        self.assertFalse(hw.build_profile(boom).ffmpeg_ok)
+        self.assertFalse(hw.build_profile(boom, adapters=[]).ffmpeg_ok)
 
 
 class ArgumentTests(unittest.TestCase):
@@ -175,8 +178,12 @@ class ExportOptionTests(unittest.TestCase):
         self.assertEqual(ex.encoder_label("Estándar (H.264)", None), "H.264 · CPU")
 
     def test_available_presets(self):
-        self.assertTrue(all(ex.preset_codec(n) == "h264" for n in ex.available_presets(None)))
-        self.assertEqual(set(ex.available_presets(self.profile())), set(ex.PRESETS))
+        # sin perfil todavía: lo que FFmpeg trae siempre; en MP4, solo H.264
+        self.assertEqual({ex.preset_codec(n) for n in ex.available_presets(None)}, {"h264", "prores", "gif"})
+        self.assertTrue(all(ex.preset_codec(n) == "h264" for n in ex.available_presets(None, ext=".mp4")))
+        full = self.profile()
+        full.working.update({"libvpx-vp9": True, "prores_ks": True, "gif": True})
+        self.assertEqual(set(ex.available_presets(full)), set(ex.PRESETS))
         prof = self.profile(False)
         prof.working.pop("libsvtav1")
         self.assertNotIn("Archivo pequeño (AV1)", ex.available_presets(prof))
@@ -187,6 +194,177 @@ class ExportOptionTests(unittest.TestCase):
         for name in ex.PRESETS:
             self.assertTrue(set(ex.render_options(name, self.profile())) <= accepted, name)
             self.assertNotIn("codec", ex.preset_options(name))
+
+
+ALL_GPU_ENCODERS = [enc for fam in hw.GPU_FAMILIES.values() for enc in fam.values()]
+ALL_ENCODERS_OUT = ENCODERS_OUT + "".join(f" V....D {e:20s} prueba (codec x)\n" for e in ALL_GPU_ENCODERS
+                                          if e not in ENCODERS_OUT)
+NV = hw.Adapter("NVIDIA GeForce RTX 3060 Laptop GPU", "nvidia", 5994, 0)
+INTEL = hw.Adapter("Intel(R) UHD Graphics", "intel", 128, 1)
+AMD = hw.Adapter("AMD Radeon RX 7600", "amd", 8176, 0)
+AMD_APU = hw.Adapter("AMD Radeon(TM) Graphics", "amd", 512, 0)
+ARC = hw.Adapter("Intel(R) Arc(TM) A770 Graphics", "intel", 16256, 1)
+
+
+def vendor_runner(ok=(), smi=False):
+    """FFmpeg falso con todos los codificadores listados; solo `ok` codifican de verdad."""
+    calls = []
+
+    def run(cmd, timeout=8.0):
+        calls.append(list(cmd))
+        if "nvidia-smi" in os.path.basename(cmd[0]):
+            return SimpleNamespace(returncode=0 if smi else 9, stdout=SMI_OUT if smi else "")
+        if "-encoders" in cmd:
+            return SimpleNamespace(returncode=0, stdout=ALL_ENCODERS_OUT)
+        if "-hwaccels" in cmd:
+            return SimpleNamespace(returncode=0, stdout="Hardware acceleration methods:\ncuda\nqsv\nd3d11va\namf\n")
+        return SimpleNamespace(returncode=0 if cmd[cmd.index("-c:v") + 1] in ok else 1, stdout="")
+
+    run.calls = calls
+    return run
+
+
+def probed(run):
+    return [c[c.index("-c:v") + 1] for c in run.calls if "-c:v" in c]
+
+
+class VendorTests(unittest.TestCase):
+    """GPU de cualquier marca: NVIDIA (NVENC/NVDEC), AMD (AMF/D3D11VA) e Intel (Quick Sync/D3D11VA)."""
+
+    def build(self, adapters, ok=(), smi=False):
+        run = vendor_runner(ok, smi)
+        with mock.patch.object(hw, "_nvidia_smi_path", return_value="nvidia-smi" if smi else None):
+            return hw.build_profile(run, adapters=adapters), run
+
+    def test_family_order_follows_the_most_capable_card(self):
+        self.assertEqual(hw.encoder_families([], [INTEL, NV]), ["nvenc", "qsv"])
+        self.assertEqual(hw.encoder_families([], [AMD_APU, ARC]), ["qsv", "amf"])     # Arc dedicada antes que la APU
+        self.assertEqual(hw.encoder_families([], [AMD]), ["amf"])
+        self.assertEqual(hw.encoder_families(hw.parse_nvidia_smi(SMI_OUT), []), ["nvenc"])   # solo nvidia-smi
+        self.assertEqual(hw.encoder_families([], [hw.Adapter("Otra", "other", 4096, 0)]), [])
+        self.assertEqual(hw.encoder_family("hevc_amf"), "amf")
+        self.assertEqual(hw.encoder_family("av1_qsv"), "qsv")
+        self.assertIsNone(hw.encoder_family("libx264"))
+
+    def test_amd_only_uses_amf_and_d3d11va(self):
+        prof, run = self.build([AMD], ok=("h264_amf", "hevc_amf", "av1_amf"))
+        self.assertEqual(prof.families, ["amf"])
+        self.assertFalse(any("nvenc" in e or "qsv" in e for e in probed(run)))        # nunca prueba otras marcas
+        self.assertEqual(hw.choose_encoder("hevc", prof), "hevc_amf")
+        self.assertEqual(prof.hw_decode(), ["-hwaccel", "d3d11va", "-hwaccel_device", "0"])
+        self.assertEqual(hw.decode_args(prof, "auto", "h264_amf"), ["-hwaccel", "d3d11va", "-hwaccel_device", "0"])
+        self.assertFalse(prof.cuda_decode)
+        self.assertIn("AMF (GPU AMD)", prof.summary())
+        self.assertIn("AMD Radeon RX 7600", prof.summary())
+        self.assertEqual(prof.vram_mb, 8176)
+
+    def test_nvidia_first_and_stops_at_the_first_that_works(self):
+        prof, run = self.build([INTEL, NV], ok=("h264_nvenc", "hevc_nvenc", "h264_qsv", "hevc_qsv"), smi=True)
+        self.assertEqual(prof.families, ["nvenc", "qsv"])
+        self.assertEqual(hw.choose_encoder("h264", prof), "h264_nvenc")
+        tried = probed(run)
+        self.assertNotIn("h264_qsv", tried)                  # NVENC funcionó: Quick Sync ni se prueba
+        self.assertIn("av1_qsv", tried)                       # AV1 no sale por NVENC (serie 30): se prueba la Intel
+        self.assertEqual(hw.choose_encoder("av1", prof), "libsvtav1")
+        self.assertEqual(prof.hw_decode(), ["-hwaccel", "cuda"])
+        self.assertEqual(prof.hw_decode("intel"), ["-hwaccel", "d3d11va", "-hwaccel_device", "1"])
+        self.assertIn("se decodifica en NVIDIA GeForce RTX 3060", prof.summary())
+
+    def test_falls_back_to_the_next_brand(self):
+        prof, _run = self.build([INTEL, NV], ok=("h264_qsv",))
+        self.assertEqual(hw.choose_encoder("h264", prof), "h264_qsv")
+        self.assertEqual(hw.choose_encoder("hevc", prof), "libx265")
+        self.assertIn("Quick Sync (GPU Intel) para H.264", prof.summary())
+
+    def test_intel_only_and_unknown_cards(self):
+        prof, _ = self.build([INTEL], ok=("h264_qsv", "hevc_qsv"))
+        self.assertEqual(prof.hw_decode(), ["-hwaccel", "d3d11va", "-hwaccel_device", "1"])
+        self.assertEqual(prof.vram_mb, 0)                     # integrada: no cuenta como memoria de video
+        prof, run = self.build([hw.Adapter("Tarjeta rara", "other", 4096, 0)])
+        self.assertEqual(probed(run), [])
+        self.assertEqual(prof.hw_decode(), [])
+        self.assertIn("sin codificador de video por hardware", prof.summary())
+        prof, _ = self.build([AMD])                           # hay AMD pero AMF no responde
+        self.assertIn("no respondió", prof.summary())
+        self.assertEqual(hw.choose_encoder("h264", prof), "libx264")
+
+    def test_no_d3d11va_means_cpu_decode(self):
+        prof = hw.HardwareProfile(adapters=[AMD], hwaccels=["dxva2"], families=["amf"])
+        self.assertEqual(prof.hw_decode(), [])
+        self.assertEqual(hw.decode_args(prof, "auto", "h264_amf"), [])
+        self.assertEqual(hw.decode_args(prof, "cpu", "h264_amf"), [])
+        self.assertEqual(hw.decode_args(prof, "auto", "libx264"), [])
+
+    def test_amf_and_qsv_arguments(self):
+        a = hw.video_codec_args("h264_amf", 18, "slow")
+        self.assertEqual(a[:2], ["-c:v", "h264_amf"])
+        self.assertEqual(a[a.index("-rc") + 1], "cqp")
+        self.assertEqual(a[a.index("-quality") + 1], "quality")
+        self.assertEqual(a[a.index("-qp_i") + 1], "19")
+        self.assertEqual(a[-1], "nv12")
+        fast = hw.video_codec_args("h264_amf", 28, "veryfast")
+        self.assertEqual(fast[fast.index("-quality") + 1], "speed")
+        self.assertIn("hvc1", hw.video_codec_args("hevc_amf", 20, "medium"))
+        av1 = hw.video_codec_args("av1_amf", 24, "medium")
+        self.assertEqual(av1[av1.index("-qp_i") + 1], "144")   # AV1: escala de 0 a 255
+        q = hw.video_codec_args("h264_qsv", 22, "ultrafast")
+        self.assertEqual(q[q.index("-preset") + 1], "veryfast")
+        self.assertEqual(q[q.index("-global_quality") + 1], "23")
+        self.assertEqual(q[-1], "nv12")
+        self.assertIn("hvc1", hw.video_codec_args("hevc_qsv", 20, "slow"))
+        self.assertEqual(hw.video_codec_args("av1_qsv", 24, "bogus")[3], "medium")
+
+    def test_export_options_for_amd_and_intel(self):
+        base = {"libx264": True, "libx265": True, "libsvtav1": True}
+        amd = hw.HardwareProfile(working=dict(base, h264_amf=True, hevc_amf=True), hwaccels=["d3d11va"],
+                                 adapters=[AMD], families=["amf"])
+        o = ex.render_options("Alta calidad (H.265 / HEVC)", amd)
+        self.assertEqual(o["video_args"][1], "hevc_amf")
+        self.assertEqual(o["hwaccel_args"], ["-hwaccel", "d3d11va", "-hwaccel_device", "0"])
+        self.assertEqual(o["fallback_video_args"][1], "libx265")
+        self.assertEqual(ex.encoder_label("Estándar (H.264)", amd), "H.264 · AMF (GPU AMD)")
+        intel = hw.HardwareProfile(working=dict(base, h264_qsv=True), hwaccels=["d3d11va"], adapters=[INTEL],
+                                   families=["qsv"])
+        self.assertEqual(ex.encoder_label("Estándar (H.264)", intel), "H.264 · Quick Sync (GPU Intel)")
+        self.assertEqual(ex.encoder_label("Alta calidad (H.265 / HEVC)", intel), "H.265 (HEVC) · CPU")
+        self.assertEqual(ex.render_options("Estándar (H.264)", intel)["hwaccel_args"][-1], "1")
+
+    def test_playback_decode_for_any_brand(self):
+        heavy = [SimpleNamespace(has_video=True, width=3840, height=2160, fps=60.0, vcodec="hevc")]
+        light = [SimpleNamespace(has_video=True, width=1280, height=720, fps=30.0, vcodec="h264")]
+        amd = hw.HardwareProfile(hwaccels=["d3d11va"], adapters=[AMD])
+        self.assertEqual(hw.playback_decode_args(amd, heavy), ["-hwaccel", "d3d11va", "-hwaccel_device", "0"])
+        self.assertEqual(hw.playback_decode_args(amd, light), [])
+        self.assertEqual(hw.playback_decode_args(amd, heavy, "cpu"), [])
+        nv = hw.HardwareProfile(hwaccels=["cuda", "d3d11va"], adapters=[INTEL, NV])
+        self.assertEqual(hw.playback_decode_args(nv, heavy), ["-hwaccel", "cuda"])
+        self.assertEqual(hw.playback_decode_args(None, heavy), [])
+
+    def test_playback_needs_gpu(self):
+        def m(w, h, fps, codec="h264"):
+            return SimpleNamespace(has_video=True, width=w, height=h, fps=fps, vcodec=codec)
+        self.assertTrue(hw.playback_needs_gpu([m(3840, 2160, 30)]))
+        self.assertTrue(hw.playback_needs_gpu([m(1920, 1080, 60)]))
+        self.assertTrue(hw.playback_needs_gpu([m(1080, 1920, 30, "hevc")]))       # vertical: cuenta el lado corto
+        self.assertFalse(hw.playback_needs_gpu([m(1920, 1080, 30)]))
+        self.assertFalse(hw.playback_needs_gpu([m(1280, 720, 60, "hevc"), None,
+                                                SimpleNamespace(has_video=False)]))
+
+    def test_dedicated_gpu(self):
+        self.assertTrue(hw.has_dedicated_gpu([INTEL, NV]))
+        self.assertFalse(hw.has_dedicated_gpu([INTEL, AMD_APU]))
+        self.assertTrue(hw.has_dedicated_gpu([ARC]))
+        self.assertTrue(NV.dedicated and not INTEL.dedicated)
+        self.assertIn("6 GB", NV.label())
+        self.assertIn("integrada", INTEL.label())
+        with mock.patch.object(hw, "display_adapters", return_value=[]), mock.patch.object(hw, "_profile", None):
+            self.assertIsNone(hw.has_dedicated_gpu())         # no se sabe: no se avisa
+
+    @unittest.skipUnless(os.name == "nt", "solo Windows (DXGI)")
+    def test_real_adapters_are_listed(self):
+        found = hw.display_adapters()
+        self.assertTrue(all(isinstance(a, hw.Adapter) and a.name for a in found))
+        self.assertEqual(len({a.index for a in found}), len(found))
 
 
 class RenderTests(unittest.TestCase):

@@ -8,15 +8,25 @@ Vista previa de Controles del clip en el monitor de programa (SIN Qt).
 """
 from __future__ import annotations
 
-import math
 import os
 import subprocess
 import tempfile
-from typing import Dict, Optional, Tuple
+from typing import Optional, Tuple
 
 from pyedit import effects, motion
 from pyedit.core import NO_WINDOW, _bin
 from pyedit.project import EPS, Project, TClip, build_render_command
+
+
+def fade_alpha(clip: TClip, t_local: float) -> float:
+    """Cuánto se ve el clip por sus fundidos de entrada y salida en ese instante (0 = negro, 1 = entero)."""
+    a = 1.0
+    if clip.fade_in > EPS and t_local < clip.fade_in:
+        a = min(a, max(0.0, t_local / clip.fade_in))
+    left = clip.duration - t_local
+    if clip.fade_out > EPS and left < clip.fade_out:
+        a = min(a, max(0.0, left / clip.fade_out))
+    return a
 
 
 def clip_has_motion(clip: TClip, t_local: float) -> bool:
@@ -24,7 +34,7 @@ def clip_has_motion(clip: TClip, t_local: float) -> bool:
     if clip.kind not in ("video", "image"):
         return False
     return (not motion.is_default_motion(clip)) or motion.is_animated(clip, "opacity") \
-        or motion.value_at(clip, "opacity", t_local) < 0.999
+        or motion.value_at(clip, "opacity", t_local) < 0.999 or fade_alpha(clip, t_local) < 0.999
 
 
 def any_motion_at(project: Project, t: float) -> bool:
@@ -43,7 +53,7 @@ def needs_exact(clip: TClip, t_local: float) -> bool:
     if clip.kind not in ("video", "image"):
         return False
     return (abs(motion.value_at(clip, "rotation", t_local)) > 1e-9 or motion.value_at(clip, "opacity", t_local) < 0.999
-            or effects.has_video_effects(clip))
+            or fade_alpha(clip, t_local) < 0.999 or effects.has_video_effects(clip))
 
 
 def live_rect(clip: TClip, t_local: float) -> Optional[Tuple[float, float, float, float]]:
@@ -61,6 +71,7 @@ def live_rect(clip: TClip, t_local: float) -> Optional[Tuple[float, float, float
 def render_still(project: Project, t: float, width: int = 960) -> Optional[bytes]:
     """PNG del fotograma exacto de la secuencia en t, dibujado con el motor de exportación. None si no se pudo."""
     fps = max(project.fps, 1.0)
+    t = round(t * fps) / fps                       # el fotograma entero (el mismo número que guarda el visor)
     t = min(max(t, 0.0), max(project.duration - 1.0 / fps, 0.0))
     if project.duration <= EPS:
         return None
@@ -71,7 +82,8 @@ def render_still(project: Project, t: float, width: int = 960) -> Optional[bytes
             cmd, _ = build_render_command(project, out, d, scale=scale, in_out=(t, min(t + 2.0 / fps, project.duration)),
                                           video_args=["-c:v", "libx264", "-preset", "ultrafast", "-crf", "16",
                                                       "-pix_fmt", "yuv420p"])
-            subprocess.run(cmd, capture_output=True, check=True, timeout=60, **NO_WINDOW)
+            # en la carpeta de trabajo: los textos van en archivos con ruta relativa (textfile=text1.txt)
+            subprocess.run(cmd, cwd=d, capture_output=True, check=True, timeout=60, **NO_WINDOW)
             r = subprocess.run([_bin("ffmpeg"), "-hide_banner", "-loglevel", "error", "-i", out, "-frames:v", "1",
                                 "-f", "image2pipe", "-c:v", "png", "-"], capture_output=True, check=True, timeout=30,
                                **NO_WINDOW)

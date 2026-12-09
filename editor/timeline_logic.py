@@ -7,14 +7,16 @@ aquí se calcula. Así toda la interacción se puede probar sin abrir una ventan
 """
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
+from pyedit import motion
 from pyedit.project import EPS, TClip
 
 from .controller import Controller
 
-HEADER_W = 206          # ancho de la columna de nombres de pista
+HEADER_W = 184          # ancho de la columna de nombres de pista
 RULER_H = 28            # alto de la regla de tiempo
 TRACK_H = 50            # alto de cada pista
 GROUP_GAP = 10          # separación entre las pistas de video y las de audio
@@ -22,8 +24,16 @@ EDGE_PX = 7             # zona sensible para recortar en los bordes del clip
 SNAP_PX = 9             # distancia (px) a la que el imán atrapa
 MIN_PPS, MAX_PPS = 2.0, 1200.0
 MIN_TRACK_H, MAX_TRACK_H = 34.0, 160.0
+ONE_TRACK_MAX_H = 240.0     # una pista sola puede crecer más que el estándar (ondas, keyframes)
+TRACK_EDGE_PX = 4           # borde de abajo de una cabecera: arrastrarlo cambia el alto de esa pista
+TRACK_EXPANDED = 2.0        # doble clic en la cabecera: la pista pasa al doble del estándar (y vuelve)
 CLIP_HEAD_H = 15            # franja con el nombre en cada clip
-VOLUME_GRAB_PX = 5          # tolerancia (px) para agarrar la línea de volumen
+VOLUME_GRAB_PX = 6          # tolerancia (px) para agarrar la línea de volumen / opacidad
+CTRL_GRAB_PX = 14           # con Ctrl pulsado la línea se atina mucho más fácil (Ctrl + clic = keyframe)
+FADE_GRAB_PX = 7            # tolerancia (px) del tirador de fundido en la esquina de arriba del clip
+KEY_SLIDE_PX = 5            # un keyframe no se mueve en el tiempo hasta arrastrarlo esto a un lado (subir/bajar limpio)
+FADE_REST_PX = 10           # sin fundido, el tirador queda a esta distancia del borde (el borde es para recortar)
+FADE_KINDS = ("video", "image", "text", "audio", "nest", "nest_audio")
 MAX_CLIP_VOLUME = 2.0       # la línea llega a 200 %
 TAIL_SECONDS = 20.0     # espacio libre después del último clip
 
@@ -42,6 +52,38 @@ def fmt_clock(t: float) -> str:
     return f"{h}:{m:02d}:{sec:02d}" if h else f"{m}:{sec:02d}"
 
 
+def fmt_clock_frames(t: float, fps: float) -> str:
+    """m:ss:ff para la regla muy ampliada (marcas de menos de un segundo): cada marca dice su fotograma."""
+    fps = max(1.0, float(fps or 30.0))
+    frames = int(round(max(0.0, t) * fps))
+    whole, ff = divmod(frames, int(round(fps)))
+    return f"{fmt_clock(whole)}:{ff:02d}"
+
+
+# Extensiones de video: el audio que sale de uno de estos archivos se titula «nombre · Audio» en su pista.
+VIDEO_EXTS = (".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v", ".mts", ".m2ts", ".ts", ".wmv", ".flv", ".3gp", ".mpg",
+              ".mpeg")
+
+
+def clip_title(clip) -> str:
+    """Lo que dice la cabecera de un clip en la línea de tiempo. En los textos el contenido ya se lee en el cuerpo:
+    la cabecera dice «Texto» salvo que el clip tenga un nombre propio distinto."""
+    if clip.kind == "text":
+        first = (clip.text or "").split("\n")[0].strip()
+        name = (clip.name or "").strip()
+        return name if name and name != first else "Texto"
+    if clip.kind == "adjust":
+        return clip.name or "Capa de ajuste"
+    if clip.kind in ("nest", "nest_audio"):
+        name = clip.name or "Secuencia anidada"
+        return f"{name} · Audio" if clip.kind == "nest_audio" else name
+    title = clip.name or os.path.basename(clip.path or "") or clip.kind
+    stem, ext = os.path.splitext(title)
+    if clip.kind == "audio" and ext.lower() in VIDEO_EXTS:     # el sonido de un video no se llama «.mp4»
+        return f"{stem} · Audio"
+    return title
+
+
 def fmt_tc(t: float, fps: float) -> str:
     """HH:MM:SS:FF, el contador de tiempo de los editores de video."""
     fps = max(1.0, fps)
@@ -53,10 +95,39 @@ def fmt_tc(t: float, fps: float) -> str:
 
 @dataclass
 class Hit:
-    kind: str                         # ruler | header | button | clip | edge_l | edge_r | volume | track | none
+    kind: str                         # ruler | header | button | clip | edge_l | edge_r | fade_in | fade_out | volume | track | none
     clip_id: Optional[str] = None
     track: int = -1
     button: str = ""                  # "target" | "sync_lock" | "solo" | "enabled" | "locked"
+    key_t: Optional[float] = None     # keyframe de volumen bajo el ratón (tiempo local del clip)
+
+
+def track_buttons(kind: str) -> Tuple[str, ...]:
+    """Botones de la cabecera de una pista. El solo (escuchar una pista aislada) es solo del audio: el video se oculta
+    con su ojo."""
+    if kind == "audio":
+        return ("target", "sync_lock", "solo", "enabled", "locked")
+    return ("target", "sync_lock", "enabled", "locked")
+
+
+def clip_action_applies(kinds_prop, kinds) -> bool:
+    """¿Va esta acción del clic derecho en estos clips? `kinds_prop`: tipos a los que se aplica, separados por comas
+    (vacío o None = a todos)."""
+    allowed = {k for k in str(kinds_prop or "").split(",") if k}
+    return not allowed or bool(allowed & set(kinds))
+
+
+def band_prop(c) -> Optional[str]:
+    """La línea que se edita sobre el clip en la línea de tiempo: volumen en el audio, opacidad en lo que se ve."""
+    if c.kind == "audio":
+        return "volume"
+    if c.kind in ("video", "image", "text"):
+        return "opacity"
+    return None
+
+
+def band_max(prop: str) -> float:
+    return MAX_CLIP_VOLUME if prop == "volume" else 1.0
 
 
 class TimelineView:
@@ -68,6 +139,15 @@ class TimelineView:
         self.track_h: float = float(TRACK_H)    # alto de cada pista (Alt + rueda lo cambia)
         self.volume_readout: Optional[Tuple[float, float, float]] = None   # (volumen, x, y) mientras se arrastra la línea
         self._vol_orig: float = 1.0
+        self._vol_keys: list = []
+        self._drag_base: Optional[str] = None   # Ctrl + clic en la línea: estado de antes del keyframe nuevo (deshacer)
+        self.ctrl_held = False                   # el widget lo pone al moverse el ratón (Ctrl: atinar a la línea)
+        self.hover_id: Optional[str] = None      # clip bajo el ratón (se le dibujan los tiradores de fundido)
+        self.readout_prop = "volume"             # qué enseña la etiqueta del arrastre (volumen / opacidad)
+        self.fade_readout: Optional[Tuple[str, float, float, float]] = None   # (lado, segundos, x, y) al arrastrar un fundido
+        self._band = "volume"
+        self._fade_side = ""
+        self._fade_orig = 0.0
         self.scroll_x: float = 0.0              # píxeles desplazados (solo el área de clips)
         self.scroll_y: float = 0.0              # desplazamiento vertical de las pistas (la regla no se mueve)
         self.width: int = 900
@@ -87,6 +167,9 @@ class TimelineView:
         self._orig_edge_t: float = 0.0
         self._base_selection: Set[str] = set()
         self._pan_from: Tuple[float, float] = (0.0, 0.0)
+        self._resize: Optional[Tuple[List[int], int, float, float, List[float]]] = None   # alto de pista que se arrastra
+        self._layout_key: Optional[tuple] = None             # filas calculadas (ver _layout)
+        self._layout_cache: Tuple[List[Tuple[int, float, float]], Dict[int, Tuple[float, float]]] = ([], {})
 
     # ---- proyecto / geometría ------------------------------------------
 
@@ -104,15 +187,45 @@ class TimelineView:
         p = self.project
         return list(reversed(p.track_indices("video"))) + p.track_indices("audio")
 
+    def _layout(self) -> Tuple[List[Tuple[int, float, float]], Dict[int, Tuple[float, float]]]:
+        """Filas de la secuencia: (pista, arriba, alto) de arriba abajo y {pista: (arriba, alto)}. El ratón y el pintado
+        lo piden miles de veces: se calcula una vez y se rehace solo si cambia el desplazamiento, el alto estándar, o
+        el tipo / el alto propio de alguna pista (la clave lo dice todo: así sirve aunque el proyecto se cambie entero)."""
+        key = (self.scroll_y, self.track_h, [(t.kind, t.height_scale) for t in self.project.tracks])
+        if key != self._layout_key:
+            kinds = key[2]
+            video = [i for i, (k, _) in enumerate(kinds) if k == "video"]
+            audio = [i for i, (k, _) in enumerate(kinds) if k == "audio"]
+            y = RULER_H - self.scroll_y
+            rows: List[Tuple[int, float, float]] = []
+            for r, tr in enumerate(list(reversed(video)) + audio):
+                if r == len(video):
+                    y += GROUP_GAP                         # entre el video y el audio
+                h = max(MIN_TRACK_H, min(ONE_TRACK_MAX_H, self.track_h * kinds[tr][1]))
+                rows.append((tr, y, h))
+                y += h
+            self._layout_key = key
+            self._layout_cache = (rows, {tr: (top, h) for tr, top, h in rows})
+        return self._layout_cache
+
+    def row_h(self, track: int) -> float:
+        """Alto de una pista: el estándar (`track_h`, el de los botones de altura) por lo que esa pista se aparta de él
+        (arrastrando el borde de abajo de su cabecera)."""
+        row = self._layout()[1].get(track)
+        return row[1] if row is not None else self.track_h
+
+    def rows(self) -> List[Tuple[int, float, float]]:
+        """(pista, arriba, alto) de cada fila, de arriba abajo (entre el video y el audio queda GROUP_GAP)."""
+        return self._layout()[0]
+
     def row_top(self, track: int) -> float:
-        order = self.display_order()
-        r = order.index(track)
-        n_video = len(self.project.track_indices("video"))
-        return RULER_H - self.scroll_y + r * self.track_h + (GROUP_GAP if r >= n_video else 0)
+        row = self._layout()[1].get(track)
+        if row is None:
+            raise ValueError(f"pista {track} fuera de la secuencia")
+        return row[0]
 
     def content_height(self) -> int:
-        n = len(self.project.tracks)
-        return int(RULER_H + n * self.track_h + GROUP_GAP)
+        return int(RULER_H + sum(h for _, _, h in self._layout()[0]) + GROUP_GAP)
 
     def max_scroll_y(self) -> float:
         return max(0.0, self.content_height() - self.height)
@@ -122,33 +235,43 @@ class TimelineView:
 
     def ensure_track_visible(self, track: int) -> bool:
         """Desplaza verticalmente lo justo para que se vea la pista. True si se movió."""
-        top = self.row_top(track)
+        top, h = self.row_top(track), self.row_h(track)
         before = self.scroll_y
         if top < RULER_H:
             self.scroll_y_to(self.scroll_y + (top - RULER_H))
-        elif top + self.track_h > self.height:
-            self.scroll_y_to(self.scroll_y + (top + self.track_h - self.height))
+        elif top + h > self.height:
+            self.scroll_y_to(self.scroll_y + (top + h - self.height))
         return abs(self.scroll_y - before) > 0.5
 
     def fit_tracks(self, max_h: float = MAX_TRACK_H) -> None:
-        """Ajusta la altura de las pistas para que quepan todas en la vista (entre el mínimo y `max_h`)."""
-        n = max(1, len(self.project.tracks))
-        self.set_track_height(min((self.height - RULER_H - GROUP_GAP - 2) / n, max_h))
+        """Ajusta la altura de las pistas para que quepan todas en la vista (entre el mínimo y `max_h`). Las que tienen
+        alto propio conservan su proporción con el estándar."""
+        scales = sum(t.height_scale for t in self.project.tracks) or 1.0
+        self.set_track_height(min((self.height - RULER_H - GROUP_GAP - 2) / scales, max_h))
         self.scroll_y = 0.0
 
     def track_at_y(self, y: float) -> int:
         if y < RULER_H:
             return -1
-        for tr in self.display_order():
-            top = self.row_top(tr)
-            if top <= y < top + self.track_h:
+        for tr, top, h in self.rows():
+            if top <= y < top + h:
+                return tr
+        return -1
+
+    def track_edge_at(self, x: float, y: float) -> int:
+        """Pista cuyo borde de abajo está bajo el puntero en la columna de cabeceras (arrastrarlo cambia su alto), o -1.
+        Cada pista tiene un solo borde para eso, el de abajo: la línea agarrada sigue al ratón y lo de arriba no se mueve."""
+        if x >= HEADER_W or y < RULER_H:
+            return -1
+        for tr, top, h in self.rows():
+            if abs(y - (top + h)) <= TRACK_EDGE_PX:
                 return tr
         return -1
 
     def nearest_track_at_y(self, y: float, kind: str) -> int:
         """Pista del `kind` más cercana a la altura y (para soltar/arrastrar)."""
         idx = self.project.track_indices(kind)
-        return min(idx, key=lambda t: abs(self.row_top(t) + self.track_h / 2 - y))
+        return min(idx, key=lambda t: abs(self.row_top(t) + self.row_h(t) / 2 - y))
 
     def x_of(self, t: float) -> float:
         return HEADER_W + t * self.pps - self.scroll_x
@@ -158,7 +281,7 @@ class TimelineView:
 
     def clip_rect(self, c: TClip) -> Tuple[float, float, float, float]:
         return (self.x_of(c.start), self.row_top(c.track) + 2,
-                max(2.0, c.duration * self.pps), self.track_h - 4)
+                max(2.0, c.duration * self.pps), self.row_h(c.track) - 4)
 
     def set_track_height(self, h: float) -> None:
         self.track_h = max(MIN_TRACK_H, min(MAX_TRACK_H, float(h)))
@@ -167,15 +290,103 @@ class TimelineView:
     def zoom_tracks(self, factor: float) -> None:
         self.set_track_height(self.track_h * factor)
 
-    def volume_line_y(self, c: TClip) -> float:
-        """Altura (px) de la línea de volumen de un clip de audio: 0 % abajo, 100 % al centro, 200 % arriba."""
+    def volume_y_of(self, c: TClip, value: float) -> float:
+        """Altura (px) de la línea dentro del clip. Volumen: 0 % abajo, 100 % al centro, 200 % arriba.
+        Opacidad: 0 % abajo, 100 % arriba."""
         _, y, _, ch = self.clip_rect(c)
         top, height = y + CLIP_HEAD_H, ch - CLIP_HEAD_H
-        return top + height * (1.0 - min(max(c.volume, 0.0), MAX_CLIP_VOLUME) / MAX_CLIP_VOLUME)
+        top_v = band_max(band_prop(c) or "volume")
+        return top + height * (1.0 - min(max(value, 0.0), top_v) / top_v)
+
+    def volume_local_t(self, c: TClip, x: float) -> float:
+        """Instante local del clip bajo la x (acotado al clip)."""
+        return min(max(self.t_of(x) - c.start, 0.0), max(c.duration, 0.0))
+
+    def volume_line_y(self, c: TClip, x: Optional[float] = None) -> float:
+        """Altura de la línea de volumen; si tiene keyframes, la de la curva en la x indicada."""
+        prop = band_prop(c) or "volume"
+        if x is not None and motion.is_animated(c, prop):
+            return self.volume_y_of(c, motion.value_at(c, prop, self.volume_local_t(c, x)))
+        return self.volume_y_of(c, motion.value_at(c, prop, 0.0) if motion.is_animated(c, prop) else
+                                motion.base_value(c, prop))
+
+    def volume_key_at(self, c: TClip, x: float, y: float) -> Optional[float]:
+        """El keyframe de volumen (tiempo local) bajo el ratón, si hay uno a menos de VOLUME_GRAB_PX + 2."""
+        best = None
+        for kt, kv, _interp in motion.keys(c, band_prop(c) or "volume"):
+            kx, ky = self.x_of(c.start + kt), self.volume_y_of(c, kv)
+            d = max(abs(kx - x), abs(ky - y))
+            if d <= VOLUME_GRAB_PX + 2 and (best is None or d < best[0]):
+                best = (d, kt)
+        return best[1] if best else None
+
+    # ---- tiradores de fundido -----------------------------------------------------------------------
+
+    def fade_handles(self, c: TClip) -> Optional[Tuple[Tuple[float, float], Tuple[float, float]]]:
+        """Dónde van los tiradores de fundido del clip: ((x de entrada, y), (x de salida, y)), en la franja del nombre.
+        None si el clip es muy estrecho para tenerlos."""
+        if c.kind not in FADE_KINDS:
+            return None
+        x, y, w, _ = self.clip_rect(c)
+        if w < 4 * FADE_GRAB_PX:
+            return None
+        hy = y + CLIP_HEAD_H / 2
+        # sin fundido, el tirador se aparta del borde: el borde mismo sigue siendo para recortar
+        xi = x + min(c.fade_in * self.pps, w) if c.fade_in > 0 else x + FADE_REST_PX
+        xo = x + w - min(c.fade_out * self.pps, w) if c.fade_out > 0 else x + w - FADE_REST_PX
+        return (xi, hy), (xo, hy)
+
+    def fade_handle_at(self, c: TClip, x: float, y: float) -> str:
+        hs = self.fade_handles(c)
+        if hs is None:
+            return ""
+        cx, cy, cw, _ = self.clip_rect(c)
+        if not cy - 1 <= y <= cy + CLIP_HEAD_H + 1:
+            return ""
+        (xi, _), (xo, _) = hs
+        gi = FADE_GRAB_PX if c.fade_in > 0 else FADE_REST_PX - 4      # en reposo: solo el cuadrado, nunca el borde
+        go = FADE_GRAB_PX if c.fade_out > 0 else FADE_REST_PX - 4
+        di, do = abs(x - xi), abs(x - xo)
+        if di <= gi and di <= do and (c.fade_in > 0 or x >= cx + 4):
+            return "fade_in"
+        if do <= go and (c.fade_out > 0 or x <= cx + cw - 4):
+            return "fade_out"
+        return ""
+
+    def _press_fade(self, h: Hit) -> None:
+        clip = self.project.clip(h.clip_id)
+        if clip is None:
+            return
+        if clip.id not in self.c.selection:
+            self.c.select([clip.id])
+        self._clip_id = clip.id
+        self._fade_side = "in" if h.kind == "fade_in" else "out"
+        self._fade_orig = clip.fade_in if self._fade_side == "in" else clip.fade_out
+        self._token = self.c.begin_drag()
+        self.mode = "fade"
+
+    def _drag_fade(self, x: float, y: float) -> None:
+        """Arrastrar el tirador hacia dentro alarga el fundido (desde / hacia negro, o el sonido que sube / baja)."""
+        if not self._token or not self._clip_id:
+            return
+        clip = self.project.clip(self._clip_id)
+        if clip is None:
+            return
+        dt = (x - self._press[0]) / self.pps
+        other = clip.fade_out if self._fade_side == "in" else clip.fade_in
+        v = self._fade_orig + (dt if self._fade_side == "in" else -dt)
+        v = max(0.0, min(v, clip.duration - other))
+        if v * self.pps < 3:                                    # casi en el borde: sin fundido
+            v = 0.0
+        fps = max(1.0, self.project.fps)
+        v = round(round(v * fps) / fps, 4)                      # a fotogramas enteros
+        self.fade_readout = (self._fade_side, v, x, y)
+        cid, key = self._clip_id, ("fade_in" if self._fade_side == "in" else "fade_out")
+        self.c.apply_drag(self._token, lambda p: p.set_props(cid, **{key: v}))
 
     def button_rect(self, track: int, button: str) -> Tuple[float, float, float, float]:
-        y = self.row_top(track) + (self.track_h - 20) / 2
-        x = HEADER_W - {"target": 132, "sync_lock": 106, "solo": 80, "enabled": 54}.get(button, 28)
+        y = self.row_top(track) + (self.row_h(track) - 20) / 2
+        x = HEADER_W - {"target": 124, "sync_lock": 100, "solo": 76, "enabled": 52}.get(button, 28)
         return (x, y, 22, 20)
 
     # ---- zoom y desplazamiento ------------------------------------------
@@ -226,7 +437,8 @@ class TimelineView:
             is_major = abs((t / major) - round(t / major)) < 1e-6
             x = self.x_of(t)
             if x >= HEADER_W - 1:
-                out.append((x, fmt_clock(t) if is_major else None, is_major))
+                label = (fmt_clock_frames(t, self.project.fps) if major < 1 else fmt_clock(t)) if is_major else None
+                out.append((x, label, is_major))
             k += 1
         return out
 
@@ -237,8 +449,11 @@ class TimelineView:
             return Hit("ruler")
         track = self.track_at_y(y)
         if x < HEADER_W:
+            edge = self.track_edge_at(x, y)
+            if edge >= 0:
+                return Hit("track_height", track=edge)
             if track >= 0:
-                for b in ("target", "sync_lock", "solo", "enabled", "locked"):
+                for b in track_buttons(self.project.tracks[track].kind):
                     bx, by, bw, bh = self.button_rect(track, b)
                     if bx <= x <= bx + bw and by <= y <= by + bh:
                         return Hit("button", track=track, button=b)
@@ -247,16 +462,26 @@ class TimelineView:
         if track < 0:
             return Hit("none")
         clips = self.project.clips_on(track)
+        if self.row_h(track) >= 42 and not self.project.tracks[track].locked and self.c.timeline_tool not in ("razor",):
+            for c in clips:                                        # tiradores de fundido (esquinas de arriba)
+                side = self.fade_handle_at(c, x, y)
+                if side:
+                    return Hit(side, c.id, track)
         edge = self.edge_at(clips, x)
         if edge is not None:
             return Hit("edge_l" if edge[1] == "start" else "edge_r", edge[0], track)
         for c in clips:
             cx, _, cw, _ = self.clip_rect(c)
             if cx - 1 <= x <= cx + cw + 1:
-                if (c.kind == "audio" and cw >= 6 * EDGE_PX and self.track_h >= 42
-                        and abs(y - self.volume_line_y(c)) <= VOLUME_GRAB_PX
-                        and not self.project.tracks[track].locked and self.c.tool != "razor"):
-                    return Hit("volume", c.id, track)
+                if (band_prop(c) and cw >= 6 * EDGE_PX and self.row_h(track) >= 42
+                        and not self.project.tracks[track].locked and self.c.timeline_tool != "razor"
+                        and y >= self.clip_rect(c)[1] + CLIP_HEAD_H - 2):
+                    key = self.volume_key_at(c, x, y)
+                    if key is not None:
+                        return Hit("volume", c.id, track, key_t=key)
+                    grab = CTRL_GRAB_PX if self.ctrl_held else VOLUME_GRAB_PX
+                    if abs(y - self.volume_line_y(c, x)) <= grab:
+                        return Hit("volume", c.id, track)
                 return Hit("clip", c.id, track)
         return Hit("track", track=track)
 
@@ -328,22 +553,29 @@ class TimelineView:
     def cursor_for(self, x: float, y: float) -> str:
         """'arrow' | 'resize' | 'move' | 'razor' | 'pointing' (el widget lo traduce a QCursor)."""
         h = self.hit(x, y)
-        if self.c.tool in ("hand", "zoom") and h.kind != "ruler":
-            return "hand" if self.c.tool == "hand" else "zoom"
+        self.hover_id = h.clip_id
+        if h.kind == "track_height":
+            return "row_resize"
+        if h.kind in ("fade_in", "fade_out"):
+            return "fade"
+        if self.c.timeline_tool in ("hand", "zoom") and h.kind != "ruler":
+            return "hand" if self.c.timeline_tool == "hand" else "zoom"
         if h.kind in ("edge_l", "edge_r"):
-            tool = self.c.tool
+            tool = self.c.timeline_tool
             if tool == "razor":
                 return "razor"
             if tool in ("slip", "slide", "track_forward"):
                 return {"slip": "slip", "slide": "slide", "track_forward": "forward"}[tool]
             kind = self.trim_kind(tool, h.clip_id, "start" if h.kind == "edge_l" else "end", False, False)
-            return {"roll": "roll", "stretch": "stretch"}.get(kind, "resize")
+            return {"roll": "roll", "stretch": "stretch", "ripple": "ripple" if tool == "ripple" else "resize"}.get(kind, "resize")
         if h.kind == "clip":
-            return {"razor": "razor", "slip": "slip", "slide": "slide", "track_forward": "forward"}.get(self.c.tool, "move")
+            return {"razor": "razor", "slip": "slip", "slide": "slide", "track_forward": "forward"}.get(self.c.timeline_tool, "move")
         if h.kind == "button":
             return "pointing"
         if h.kind == "volume":
-            return "vertical"
+            if self.ctrl_held:
+                return "key_remove" if h.key_t is not None else "key_add"   # Ctrl: quitar / poner keyframe
+            return "move" if h.key_t is not None else "vertical"
         return "arrow"
 
     # ---- imán -----------------------------------------------------------------
@@ -366,13 +598,19 @@ class TimelineView:
 
     # ---- interacción: presionar / arrastrar / soltar -------------------------
 
-    def press(self, x: float, y: float, shift: bool = False, ctrl: bool = False) -> Hit:
+    def press(self, x: float, y: float, shift: bool = False, ctrl: bool = False, alt: bool = False) -> Hit:
+        self.ctrl_held = ctrl
         h = self.hit(x, y)
+        self._dup_alt = alt
+        self._dup_map = {}
         self._press = (x, y)
         self.snap_guide = None
         self.mode = None
+        if h.kind == "track_height":
+            self._press_track_height(h.track, y, shift)
+            return h
 
-        tool = self.c.tool
+        tool = self.c.timeline_tool
         if tool in ("hand", "zoom") and h.kind not in ("ruler", "button") and x >= HEADER_W:
             if tool == "hand":                                        # Mano (H): arrastrar desplaza la secuencia
                 self.mode = "pan"
@@ -387,8 +625,10 @@ class TimelineView:
             self.c.set_playhead(marker["t"] if marker else max(0.0, self.t_of(x)))      # clic en un marcador: el cabezal salta a su inicio
         elif h.kind == "button":
             self.c.toggle_track(h.track, h.button)
+        elif h.kind in ("fade_in", "fade_out"):
+            self._press_fade(h)
         elif h.kind == "volume":
-            self._press_volume(h, y)
+            self._press_volume(h, x, y, ctrl)
         elif h.kind in ("clip", "edge_l", "edge_r"):
             self._press_clip(h, x, shift, ctrl)
         elif h.kind == "track":
@@ -403,16 +643,183 @@ class TimelineView:
             self.c.select([])
         return h
 
-    def _press_volume(self, h: Hit, y: float) -> None:
+    # ---- alto de las pistas (borde de abajo de la cabecera) ---------------------------------------
+
+    def _press_track_height(self, track: int, y: float, all_kind: bool) -> None:
+        """Agarrar el borde de abajo de una cabecera: esa pista (con Mayús, todas las de su tipo, iguales) cambia de
+        alto. La línea agarrada sigue al ratón: lo de arriba no se mueve y lo de abajo se corre."""
+        kind = self.project.tracks[track].kind
+        block = [(tr, top, h) for tr, top, h in self.rows() if self.project.tracks[tr].kind == kind]
+        if all_kind:
+            indices = [tr for tr, _, _ in block]
+            pos = indices.index(track) + 1                 # cuántas pistas de su tipo hay hasta ella (incluida)
+            top0 = block[0][1]
+        else:
+            indices, pos = [track], 1
+            top0 = self.row_top(track)
+        edge0 = self.row_top(track) + self.row_h(track)
+        self.mode = "track_height"
+        self._token = None                                # es vista: sin historial de deshacer (ver Controller.set_track_heights)
+        # (pistas, posición, arriba del bloque en pantalla, desfase del clic, altos de antes para Esc). Lo de arriba queda
+        # fijo en pantalla durante todo el arrastre: el alto depende solo de dónde está el ratón, nunca de sí mismo.
+        self._resize = (indices, pos, top0, y - edge0, [t.height_scale for t in self.project.tracks])
+
+    def _drag_track_height(self, y: float) -> None:
+        if self._resize is None:
+            return
+        indices, pos, top0, off, _before = self._resize
+        h = max(MIN_TRACK_H, min(ONE_TRACK_MAX_H, (y - off - top0) / pos))
+        self.c.set_track_heights(indices, h / max(1.0, self.track_h), live=True)
+
+    def _end_track_height(self, keep: bool) -> None:
+        """Soltar (keep) o Esc (vuelven los altos de antes). Al final el desplazamiento se ajusta al alto nuevo."""
+        resize, self._resize = self._resize, None
+        if resize is None:
+            return
+        before = resize[4]
+        if not keep:
+            for t, scale in zip(self.project.tracks, before):
+                t.height_scale = scale
+        elif [t.height_scale for t in self.project.tracks] != before:
+            self.c.track_heights_done()
+        self.scroll_y_to(self.scroll_y)
+
+    def toggle_track_height(self, track: int, all_kind: bool = False) -> None:
+        """Doble clic en la cabecera: la pista (con Mayús, todas las de su tipo) pasa al doble del estándar, o vuelve
+        al estándar si ya tenía un alto propio."""
+        tracks = self.project.tracks
+        if not 0 <= track < len(tracks):
+            return
+        indices = self.project.track_indices(tracks[track].kind) if all_kind else [track]
+        scale = TRACK_EXPANDED if abs(tracks[track].height_scale - 1.0) < 0.01 else 1.0
+        self.c.set_track_heights(indices, scale)
+        self.scroll_y_to(self.scroll_y)
+
+    def _press_volume(self, h: Hit, x: float, y: float, ctrl: bool = False) -> None:
+        """Línea de volumen del clip de audio:
+          * arrastrar la línea sube o baja todo el clip (con keyframes, toda la curva a la vez);
+          * Ctrl + clic en la línea agrega un keyframe ahí (y se puede arrastrar sin soltar);
+          * arrastrar un keyframe lo mueve (arriba/abajo = volumen, a los lados = tiempo); Ctrl + clic lo quita."""
         clip = self.project.clip(h.clip_id)
         if clip is None:
             return
         if clip.id not in self.c.selection:
             self.c.select([clip.id])
-        self.mode = "volume"
         self._clip_id = clip.id
-        self._vol_orig = clip.volume
+        prop = self._band = self.readout_prop = band_prop(clip) or "volume"
+        self._vol_orig = motion.base_value(clip, prop)
+        self._vol_keys = [list(k) for k in motion.keys(clip, prop)]
+        self._drag_base = None
         self._token = self.c.begin_drag()
+        cid = clip.id
+        if h.key_t is not None and ctrl:                       # Ctrl + clic en un keyframe: se quita
+            kt = h.key_t
+            self.c.apply_drag(self._token, lambda p: motion.remove_key(p.clip(cid), prop, kt))
+            self.mode = "volume_key_removed"
+            return
+        if h.key_t is None and ctrl:                           # Ctrl + clic en la línea: keyframe nuevo
+            kt = round(self.volume_local_t(clip, x), 4)
+            val = motion.value_at(clip, prop, kt)
+            self.c.apply_drag(self._token, lambda p: motion.add_key(p.clip(cid), prop, kt, val))
+            self._drag_base = self._token                      # deshacer vuelve a antes del keyframe…
+            self._token = self.c.snapshot()                    # …y el arrastre parte del keyframe ya creado
+            h = Hit("volume", cid, h.track, key_t=kt)
+        if h.key_t is not None:
+            self.mode = "volume_key"
+            self._key_t = h.key_t
+            self._key_slide = False
+            self._key_val = next((k[1] for k in motion.keys(self.project.clip(cid), prop)
+                                  if abs(k[0] - h.key_t) < motion.KEY_EPS), 1.0)
+        else:
+            self.mode = "volume"
+
+    def _drag_volume_key(self, x: float, y: float) -> None:
+        """Mueve un keyframe de volumen: el valor con la altura y el tiempo a los lados (sin pasar a sus vecinos)."""
+        if not self._token or not self._clip_id:
+            return
+        clip = self.project.clip(self._clip_id)
+        if clip is None:
+            return
+        _, cy, _, ch = self.clip_rect(clip)
+        body = max(1.0, ch - CLIP_HEAD_H)
+        prop, top = self._band, band_max(self._band)
+        vol = max(0.0, min(top, self._key_val + (self._press[1] - y) / body * top))
+        if abs(vol - 1.0) < (0.05 if prop == "volume" else 0.015):   # se pega al 100 %
+            vol = 1.0
+        vol = round(vol, 3)
+        dx = x - self._press[0]
+        if abs(dx) > KEY_SLIDE_PX:                     # hasta aquí solo sube o baja: el temblor no lo corre de sitio
+            self._key_slide = True
+        new_t = self._key_t
+        if getattr(self, "_key_slide", False):
+            fps = max(1.0, self.project.fps)
+            others = [k[0] for k in motion.keys(clip, prop) if abs(k[0] - self._key_t) >= motion.KEY_EPS]
+            frame = 1.0 / fps
+            lo = max([t + frame for t in others if t < self._key_t] + [0.0])
+            hi = min([t - frame for t in others if t > self._key_t] + [clip.duration])
+            new_t = self._key_t + dx / self.pps
+            new_t = round(clip.start + new_t, 6)
+            new_t = round(round(new_t * fps) / fps - clip.start, 6)          # a fotogramas enteros
+            new_t = min(max(new_t, lo), max(lo, hi))
+        self.volume_readout = (vol, x, y)
+        cid, old_t = self._clip_id, self._key_t
+        self.c.apply_drag(self._token, lambda p: motion.move_key(p.clip(cid), prop, old_t, new_t, vol))
+
+    # ---- forma de la curva (clic derecho en la línea o en un keyframe) ----------------------------------
+
+    def band_target(self, x: float, y: float) -> Optional[Tuple[str, str, Optional[float]]]:
+        """(clip, propiedad, tiempo del keyframe o None) si (x, y) cae en la línea de opacidad / volumen de un clip."""
+        held, self.ctrl_held = self.ctrl_held, False
+        try:
+            h = self.hit(x, y)
+        finally:
+            self.ctrl_held = held
+        clip = self.project.clip(h.clip_id) if h.kind == "volume" else None
+        if clip is None:
+            return None
+        return clip.id, band_prop(clip) or "volume", h.key_t
+
+    def set_band_interp(self, clip_id: str, prop: str, interp: str, key_t: Optional[float] = None) -> bool:
+        """Forma de la curva desde un keyframe (key_t) o en toda la curva (None): lineal, suave, mantener…"""
+        clip = self.project.clip(clip_id)
+        if clip is None or not motion.is_animated(clip, prop):
+            return False
+        what = "opacidad" if prop == "opacity" else "volumen"
+        with self.c.transaction(f"Curva de {what}"):
+            c = self.c.project.clip(clip_id)
+            times = [key_t] if key_t is not None else [k[0] for k in motion.keys(c, prop)]
+            for t in times:
+                motion.set_interp(c, prop, t, interp)
+        return True
+
+    def add_band_key(self, clip_id: str, prop: str, x: float) -> Optional[float]:
+        """Pone un keyframe en la línea en x (con el valor que ya tiene ahí). Devuelve su tiempo local."""
+        clip = self.project.clip(clip_id)
+        if clip is None:
+            return None
+        fps = max(1.0, self.project.fps)
+        t = round(round(self.t_of(x) * fps) / fps - clip.start, 4)
+        t = min(max(t, 0.0), clip.duration)
+        what = "opacidad" if prop == "opacity" else "volumen"
+        with self.c.transaction(f"Keyframe de {what}"):
+            c = self.c.project.clip(clip_id)
+            motion.add_key(c, prop, t, motion.value_at(c, prop, t))
+        return t
+
+    def remove_band_key(self, clip_id: str, prop: str, key_t: float) -> None:
+        what = "opacidad" if prop == "opacity" else "volumen"
+        with self.c.transaction(f"Quitar keyframe de {what}"):
+            motion.remove_key(self.c.project.clip(clip_id), prop, key_t)
+
+    def clear_band_keys(self, clip_id: str, prop: str) -> None:
+        """Quita todos los keyframes de la línea; se queda el valor que había en el cabezal (o al principio)."""
+        clip = self.project.clip(clip_id)
+        if clip is None or not motion.is_animated(clip, prop):
+            return
+        t = min(max(self.c.playhead - clip.start, 0.0), clip.duration)
+        what = "opacidad" if prop == "opacity" else "volumen"
+        with self.c.transaction(f"Quitar keyframes de {what}"):
+            motion.toggle_animation(self.c.project.clip(clip_id), prop, False, t)
 
     def _drag_volume(self, x: float, y: float) -> None:
         if not self._token or not self._clip_id:
@@ -422,30 +829,43 @@ class TimelineView:
             return
         _, cy, _, ch = self.clip_rect(clip)
         body = max(1.0, ch - CLIP_HEAD_H)
-        vol = self._vol_orig + (self._press[1] - y) / body * MAX_CLIP_VOLUME
-        vol = max(0.0, min(MAX_CLIP_VOLUME, vol))
+        prop, top = self._band, band_max(self._band)
+        if self._vol_keys:                                 # con keyframes: toda la curva sube o baja junta
+            delta = (self._press[1] - y) / body * top
+            cid, ks = self._clip_id, self._vol_keys
+
+            def shift(p) -> None:
+                c = p.clip(cid)
+                for kt, kv, _interp in ks:
+                    motion.move_key(c, prop, kt, kt, round(max(0.0, min(top, kv + delta)), 3))
+            first = max(0.0, min(top, ks[0][1] + delta))
+            self.volume_readout = (round(first, 3), x, y)
+            self.c.apply_drag(self._token, shift)
+            return
+        vol = self._vol_orig + (self._press[1] - y) / body * top
+        vol = max(0.0, min(top, vol))
         if abs(vol - 1.0) < 0.1:                       # se "pega" al 100 %
             vol = 1.0
         vol = round(vol, 3)
         self.volume_readout = (vol, x, y)
         cid = self._clip_id
-        self.c.apply_drag(self._token, lambda p: p.set_props(cid, volume=vol))
+        self.c.apply_drag(self._token, lambda p: p.set_props(cid, **{prop: vol}))
 
     def _press_clip(self, h: Hit, x: float, shift: bool, ctrl: bool) -> None:
         clip = self.project.clip(h.clip_id)
         if clip is None:
             return
-        if self.c.tool == "razor":
+        if self.c.timeline_tool == "razor":
             t = self.snap_time(max(0.0, self.t_of(x)))
             self.c.razor(t, clip.id)
             return
-        if self.c.tool == "track_forward":                           # A: este clip y todos los siguientes de su pista
+        if self.c.timeline_tool == "track_forward":                           # A: este clip y todos los siguientes de su pista
             ids = {o.id for o in self.project.clips if o.track == clip.track and o.start >= clip.start - EPS}
             if shift or ctrl:                                         # Mayús: de todas las pistas
                 ids = {o.id for o in self.project.clips if o.start >= clip.start - EPS}
             self.c.select(ids)
             h = Hit("clip", clip.id, clip.track)
-        elif h.kind in ("edge_l", "edge_r") and self.c.tool in ("select", "ripple", "rolling", "rate") and (shift or ctrl):
+        elif h.kind in ("edge_l", "edge_r") and self.c.timeline_tool in ("select", "ripple", "rolling", "rate") and (shift or ctrl):
             if clip.id not in self.c.selection:                        # Ctrl/Mayús en un borde elige el tipo de recorte, no alterna la selección
                 self.c.select([clip.id])
         elif shift or ctrl:
@@ -458,15 +878,15 @@ class TimelineView:
         self._token = self.c.begin_drag()
         is_edge = h.kind in ("edge_l", "edge_r")
         which = "start" if h.kind == "edge_l" else "end"
-        kind = self.trim_kind(self.c.tool, clip.id, which, shift, ctrl) if is_edge else ""
+        kind = self.trim_kind(self.c.timeline_tool, clip.id, which, shift, ctrl) if is_edge else ""
         if kind:
             self.mode = kind if kind != "stretch" else "stretch"
             self._edge = which
             self._orig_edge_t = clip.start if which == "start" else clip.end
             self._partner = self.roll_partner(clip.id, which) if kind == "roll" else None
-        elif self.c.tool == "slip" and clip.kind in ("video", "audio"):
+        elif self.c.timeline_tool == "slip" and clip.kind in ("video", "audio"):
             self.mode = "slip"
-        elif self.c.tool == "slide":
+        elif self.c.timeline_tool == "slide":
             self.mode = "slide"
             group = self.project.expand_linked({clip.id})
             self._orig = {c.id: (c.start, c.end) for c in self.project.clips if c.id in group}
@@ -474,9 +894,12 @@ class TimelineView:
             self.mode = "move"
             group = self.project.expand_linked(self.c.selection or {clip.id})
             self._orig = {c.id: (c.start, c.end) for c in self.project.clips if c.id in group}
+            self._dup = bool(getattr(self, "_dup_alt", False))       # Alt + arrastrar: mueve una copia
 
     def drag(self, x: float, y: float) -> None:
-        if self.mode == "scrub":
+        if self.mode == "track_height":
+            self._drag_track_height(y)
+        elif self.mode == "scrub":
             self.c.set_playhead(max(0.0, self.t_of(x)))
         elif self.mode == "move":
             self._drag_move(x, y)
@@ -498,6 +921,10 @@ class TimelineView:
             self.scroll_y_to(fy - (y - self._press[1]))
         elif self.mode == "volume":
             self._drag_volume(x, y)
+        elif self.mode == "volume_key":
+            self._drag_volume_key(x, y)
+        elif self.mode == "fade":
+            self._drag_fade(x, y)
         elif self.mode == "marquee":
             self._drag_marquee(x, y)
 
@@ -518,6 +945,12 @@ class TimelineView:
             idx = self.project.track_indices(kind)
             dtrack = idx.index(cur) - idx.index(prim.track)
         ids, primary = set(self._orig), self._clip_id
+        if getattr(self, "_dup", False):
+            def dup_move(p):
+                self._dup_map = p.duplicate(ids)                  # el original se queda; la copia es la que se mueve
+                p.move(set(self._dup_map.values()), dt, dtrack, self._dup_map.get(primary))
+            self.c.apply_drag(self._token, dup_move)
+            return
         self.c.apply_drag(self._token, lambda p: p.move(ids, dt, dtrack, primary))
 
     def _drag_trim(self, x: float) -> None:
@@ -598,19 +1031,40 @@ class TimelineView:
         self.marquee = None
         self.snap_guide = None
         self.volume_readout = None
+        self.fade_readout = None
         self._token = None
         self._clip_id = None
-        if mode in ("move", "trim", "ripple", "roll", "stretch", "slide", "slip", "volume") and token:
-            self.c.end_drag(token)
+        dup, self._dup = (getattr(self, "_dup", False) and mode == "move"), False
+        if mode in ("volume_key", "volume_key_removed") and token:
+            base, self._drag_base = self._drag_base, None
+            what = "volumen" if self._band == "volume" else "opacidad"
+            self.c.end_drag(base or token, f"Keyframe de {what}" if mode == "volume_key" else f"Quitar keyframe de {what}")
+        elif mode == "fade" and token:
+            self.c.end_drag(token, "Fundido")
+        elif mode == "track_height":
+            self._end_track_height(keep=True)
+        elif mode in ("move", "trim", "ripple", "roll", "stretch", "slide", "slip", "volume") and token:
+            if dup and self._dup_map:
+                copies = [i for i in self._dup_map.values() if self.project.clip(i) is not None]
+                if self.c.end_drag(token, "Duplicar"):
+                    self.c.select(copies)
+            else:
+                self.c.end_drag(token)
+        self._dup_map = {}
 
     def cancel(self) -> None:
         """Esc durante un arrastre: deja todo como estaba."""
-        if self.mode in ("move", "trim", "ripple", "roll", "stretch", "slide", "slip", "volume") and self._token:
-            self.c.cancel_drag(self._token)
+        if self.mode == "track_height":
+            self._end_track_height(keep=False)
+        elif self.mode in ("move", "trim", "ripple", "roll", "stretch", "slide", "slip", "volume", "volume_key",
+                           "volume_key_removed", "fade") and self._token:
+            self.c.cancel_drag(self._drag_base or self._token)
+        self._drag_base = None
         self.mode = None
         self.marquee = None
         self.snap_guide = None
         self.volume_readout = None
+        self.fade_readout = None
         self._token = None
 
     # ---- soltar archivos desde el panel de medios -------------------------------

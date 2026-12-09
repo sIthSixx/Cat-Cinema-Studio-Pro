@@ -8,9 +8,9 @@ import html
 import os
 from typing import List, Optional, Tuple
 
-from PySide6.QtCore import QMimeData, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QMimeData, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QIcon, QPixmap
-from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget,
+from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QMenu, QPushButton, QSplitter, QTableWidget, QTableWidgetItem,
                                QTextBrowser, QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
@@ -24,7 +24,7 @@ from .drag_logic import MIME_EFFECT
 from .icons import apply_icon, icon as ui_icon
 from .panels import PATH_ROLE, MediaList
 from .presets import PresetStore
-from .studio_state import MEDIA_EXTS, browser_roots, list_dir
+from .studio_state import browser_roots, list_dir
 
 
 
@@ -68,7 +68,8 @@ class MediaBrowserPanel(QWidget):
         self.count = QLabel("")
         self.count.setObjectName("Hint")
 
-        split = QSplitter(Qt.Orientation.Horizontal)
+        split = self.split = QSplitter(Qt.Orientation.Horizontal)
+        split.setChildrenCollapsible(False)
         split.addWidget(self.tree)
         right = QWidget()
         rbox = QVBoxLayout(right)
@@ -77,14 +78,19 @@ class MediaBrowserPanel(QWidget):
         rbox.addWidget(self.files, 1)
         rbox.addWidget(self.count)
         row = QHBoxLayout()
-        b1 = QPushButton("Importar selección")
+        b1 = QPushButton("Importar")
+        b1.setObjectName("PanelPrimary")
+        b1.setIcon(ui_icon("import", 16))
         b1.setToolTip("Añadir al proyecto los archivos seleccionados")
         b1.clicked.connect(lambda checked=False: self._import(selected=True))
         b2 = QPushButton("Importar todo")
+        b2.setObjectName("PanelAction")
+        b2.setIcon(ui_icon("folder_plus", 16))
         b2.setToolTip("Añadir al proyecto todos los medios de esta carpeta")
         b2.clicked.connect(lambda checked=False: self._import(selected=False))
-        row.addWidget(b1)
-        row.addWidget(b2)
+        for b in (b1, b2):
+            b.setMinimumWidth(40)
+            row.addWidget(b)
         rbox.addLayout(row)
         split.addWidget(right)
         split.setStretchFactor(1, 1)
@@ -102,6 +108,14 @@ class MediaBrowserPanel(QWidget):
         self._thumb_timer.setInterval(700)
         self._thumb_timer.timeout.connect(self._poll_thumbs)
         self._thumb_timer.start()
+
+    def resizeEvent(self, event) -> None:
+        """Estrecho: carpetas arriba y archivos abajo, en vez de dos columnas apretadas."""
+        super().resizeEvent(event)
+        vertical = event.size().width() < 520
+        want = Qt.Orientation.Vertical if vertical else Qt.Orientation.Horizontal
+        if self.split.orientation() != want:
+            self.split.setOrientation(want)
 
     def _expand(self, item: QTreeWidgetItem) -> None:
         if item.childCount() == 1 and item.child(0).data(0, PATH_ROLE) is None:
@@ -213,7 +227,9 @@ class EffectsPanel(QWidget):
         self.hint.setObjectName("Hint")
         self.hint.setWordWrap(True)
         row = QHBoxLayout()
-        b = QPushButton("Guardar ajuste del clip…")
+        b = QPushButton("Guardar ajuste…")
+        b.setObjectName("PanelAction")
+        b.setIcon(ui_icon("fx", 16))
         b.setToolTip("Guarda los efectos del clip seleccionado como un ajuste preestablecido propio")
         b.clicked.connect(lambda checked=False: self.save_preset_requested.emit())
         row.addWidget(b)
@@ -239,9 +255,6 @@ class EffectsPanel(QWidget):
                 it.setToolTip(0, node.tip)
             if node.kind == "group":
                 it.setIcon(0, ui_icon("folder", 16))
-                font = it.font(0)
-                font.setBold(True)
-                it.setFont(0, font)
             else:
                 it.setIcon(0, ui_icon("music" if node.media == "audio" else "fx", 16))
             if parent is None:
@@ -516,12 +529,14 @@ class GraphicsPanel(QWidget):
         self.gl = gl
         self.list = QListWidget()
         for t in gl.TEMPLATES:
-            it = QListWidgetItem(t["name"])
+            it = QListWidgetItem(ui_icon("text", 16), t["name"])
             it.setData(Qt.ItemDataRole.UserRole, t["key"])
             it.setToolTip(t["tip"])
             self.list.addItem(it)
         self.list.itemDoubleClicked.connect(lambda item: self.add(item.data(Qt.ItemDataRole.UserRole)))
         btn = QPushButton("Añadir en el cabezal")
+        btn.setObjectName("PanelPrimary")
+        btn.setIcon(ui_icon("plus", 16))
         btn.clicked.connect(lambda checked=False: self._add_current())
         hint = QLabel("Cada plantilla crea un clip de texto de verdad en la pista V2. Cambia el texto, el tamaño, el color y "
                       "la posición en el panel Propiedades.")

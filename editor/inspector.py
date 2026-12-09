@@ -12,19 +12,20 @@ import os
 from typing import Dict, Optional, Tuple
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QColor
-from PySide6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel,
-                               QLineEdit, QPlainTextEdit, QPushButton, QSpinBox, QToolButton, QVBoxLayout, QWidget)
+from PySide6.QtGui import QColor, QFont
+from PySide6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QCompleter, QFormLayout, QHBoxLayout, QLabel,
+                               QLineEdit, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget)
 
-from pyedit import EditorError, motion
+from pyedit import EditorError, fonts, motion
 from pyedit.project import TClip
 
 from . import controls_logic as cl
 from .clip_colors import label_color
 from .controller import Controller
 from .export_widgets import CollapsibleSection
-from .props_logic import SectionMemory, props_sections
-from .props_rows import PropRow
+from .props_logic import SectionMemory, describe_media, props_sections
+from .props_rows import FIELD_W, GAP, LABEL_W, PropRow
+from .scrub_field import ScrubField
 from .sync_logic import qt_color_name
 from .timeline_logic import fmt_tc
 
@@ -33,14 +34,16 @@ POSITIONS = [("Centro", "center"), ("Arriba", "top"), ("Abajo", "bottom"),
              ("Abajo a la izquierda", "bottom-left"), ("Abajo a la derecha", "bottom-right")]
 KIND_NAMES = {"video": "Video", "audio": "Audio", "image": "Imagen", "text": "Texto"}
 LABELS = {
-    "name": "Nombre", "text": "Texto", "size": "Tamaño", "color": "Color", "position": "Posición",
+    "name": "Nombre", "text": "Texto", "font": "Fuente", "style": "Estilo", "size": "Tamaño", "color": "Color", "position": "Posición",
     "box": "Fondo", "speed": "Velocidad",
     "fade_in": "Fundido de entrada", "fade_out": "Fundido de salida", "duration": "Duración",
 }
 # La opacidad y el volumen viven en las filas con keyframes de «Transformar» y «Audio».
-ORDER = ["name", "text", "size", "color", "position", "box", "speed", "fade_in", "fade_out", "duration"]
+ORDER = ["name", "text", "font", "style", "size", "color", "position", "box", "speed", "fade_in", "fade_out", "duration"]
+# se ven al instante mientras arrastras el número (la velocidad y la duración cambian el largo del clip: al soltar)
+LIVE_FIELDS = ("size", "fade_in", "fade_out")
 FIELD_SECTION = {"name": "clip", "speed": "clip", "duration": "clip", "fade_in": "clip", "fade_out": "clip",
-                 "text": "text", "size": "text", "color": "text", "position": "text", "box": "text"}
+                 "text": "text", "font": "text", "style": "text", "size": "text", "color": "text", "position": "text", "box": "text"}
 SECTION_TITLES = {"clip": "Clip", "text": "Texto", "transform": "Transformar", "audio": "Audio"}
 
 
@@ -62,7 +65,10 @@ class InspectorPanel(QWidget):
         self._pending_rows: Dict[str, Dict[str, float]] = {}
         self._pending_row: Dict[str, PropRow] = {}
         self._signature = None
+        self._order: list = []
 
+        self._drag_token: Optional[str] = None             # arrastrando un número: el video cambia en vivo
+        self._drag_row = None
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.setInterval(self.COMMIT_MS)
@@ -97,6 +103,7 @@ class InspectorPanel(QWidget):
             body = QWidget()
             if key in ("clip", "text"):
                 lay = QFormLayout(body)
+                lay.setHorizontalSpacing(GAP)            # los valores empiezan donde los de Transformar
                 self._forms[key] = lay
             else:
                 lay = QVBoxLayout(body)
@@ -128,15 +135,24 @@ class InspectorPanel(QWidget):
 
     def _add(self, field: str, widget: QWidget, signal=None) -> None:
         label = QLabel(LABELS[field])
+        label.setFixedWidth(LABEL_W)                     # misma columna que las filas de Transformar y Audio
+        if isinstance(widget, ScrubField):
+            widget.setMaximumWidth(FIELD_W)              # el mismo largo que en Transformar
+        elif isinstance(widget, (QComboBox, QPushButton)):
+            widget.setMaximumWidth(FIELD_W + 70)
         self._forms[FIELD_SECTION[field]].addRow(label, widget)
         self._labels[field] = label
         self._widgets[field] = widget
         if signal is not None:
             signal.connect(lambda *_a, f=field: self._changed(f))
+        if isinstance(widget, ScrubField) and field in LIVE_FIELDS:
+            widget.pressed.connect(lambda: self.drag_begin(None))
+            widget.live.connect(lambda _v, f=field: self._field_live(f))
+            widget.released.connect(self.drag_end)
 
     @staticmethod
-    def _dspin(lo: float, hi: float, step: float, suffix: str, decimals: int = 2) -> QDoubleSpinBox:
-        s = QDoubleSpinBox()
+    def _dspin(lo: float, hi: float, step: float, suffix: str, decimals: int = 2) -> ScrubField:
+        s = ScrubField(decimals=decimals)
         s.setRange(lo, hi)
         s.setSingleStep(step)
         s.setDecimals(decimals)
@@ -144,8 +160,8 @@ class InspectorPanel(QWidget):
         return s
 
     @staticmethod
-    def _ispin(lo: int, hi: int, suffix: str) -> QSpinBox:
-        s = QSpinBox()
+    def _ispin(lo: int, hi: int, suffix: str) -> ScrubField:
+        s = ScrubField(decimals=0)
         s.setRange(lo, hi)
         s.setSuffix(suffix)
         return s
@@ -157,6 +173,27 @@ class InspectorPanel(QWidget):
         text = QPlainTextEdit()
         text.setFixedHeight(70)
         self._add("text", text, text.textChanged)
+
+        font = QComboBox()                               # se llena la primera vez que se ve un texto
+        font.setEditable(True)                           # escribir para buscar entre cientos de fuentes
+        font.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        font.setMaxVisibleItems(16)
+        font.completer().setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+        font.completer().setFilterMode(Qt.MatchFlag.MatchContains)
+        font.setToolTip("Fuente de letra (las instaladas en este equipo). Escribe para buscarla.")
+        self._add("font", font, font.activated)
+        self._fonts_loaded = False
+
+        style = QWidget()
+        sl = QHBoxLayout(style)
+        sl.setContentsMargins(0, 0, 0, 0)
+        sl.setSpacing(14)
+        self.chk_bold, self.chk_italic = QCheckBox("Negrita"), QCheckBox("Cursiva")
+        for chk in (self.chk_bold, self.chk_italic):
+            sl.addWidget(chk)
+            chk.toggled.connect(lambda _on: self._changed("style"))
+        sl.addStretch(1)
+        self._add("style", style)
 
         size = self._ispin(8, 400, " px")
         self._add("size", size, size.valueChanged)
@@ -209,6 +246,21 @@ class InspectorPanel(QWidget):
         if self.memory.set_open(key, on):
             self.collapsed_changed.emit(self.memory.to_list())
 
+    def _order_sections(self, order) -> None:
+        """Las secciones en el orden del tipo de clip: Transformar siempre arriba en lo que se ve."""
+        order = list(order) + [k for k in self.sections if k not in order]
+        if order == self._order:
+            return
+        self._order = order
+        lay = self.host.layout()
+        for key in order:
+            lay.removeWidget(self.sections[key])
+            lay.addWidget(self.sections[key])
+
+    def section_order(self):
+        """Claves de las secciones visibles, de arriba abajo (para las pruebas)."""
+        return [k for k in self._order if self.sections[k].isVisibleTo(self)]
+
     def _clear_rows(self) -> None:
         for w in self._row_widgets:
             w.setParent(None)
@@ -229,12 +281,17 @@ class InspectorPanel(QWidget):
                 self._rows.append(rw)
                 self._row_widgets.append(rw)
                 lay.addWidget(rw)
-                if key == "scale":
+                if key == "scale" and clip.kind != "text":     # un texto solo tiene escala uniforme
                     chk = QCheckBox("Escala uniforme")
                     chk.setChecked(motion.effective_uniform(clip))
                     chk.toggled.connect(self._on_uniform)
-                    self._row_widgets.append(chk)
-                    lay.addWidget(chk)
+                    holder = QWidget()                     # bajo el valor de la escala, no bajo su nombre
+                    hl = QHBoxLayout(holder)
+                    hl.setContentsMargins(LABEL_W + GAP, 0, 0, 2)
+                    hl.addWidget(chk)
+                    hl.addStretch(1)
+                    self._row_widgets.append(holder)
+                    lay.addWidget(holder)
 
     def _show_rows(self) -> None:
         proj = self.c.project
@@ -242,7 +299,7 @@ class InspectorPanel(QWidget):
         try:
             for rw in self._rows:
                 owner = proj.clip(rw.owner_id)
-                if owner is None:
+                if owner is None or rw is self._drag_row:      # la que arrastras ya enseña su número
                     continue
                 rw.show_state(cl.row_state(rw.row, owner, self.c.local_time(owner)), proj.width, proj.height)
         finally:
@@ -255,6 +312,7 @@ class InspectorPanel(QWidget):
         self.host.setVisible(clip is not None)
         self.info.setVisible(clip is not None)
         self.swatch.setVisible(False)
+        self.header.setVisible(clip is not None)           # sin clip basta el aviso: sin título repetido
         if clip is None:
             self.title.setText("Inspector")
             self._signature = None
@@ -270,13 +328,21 @@ class InspectorPanel(QWidget):
                            + (f"  (+{extra} más)" if extra > 0 else ""))
         self.swatch.setVisible(bool(clip.label))
         self.swatch.setStyleSheet(f"background-color: {label_color(clip.label)}; border-radius: 2px;")
-        self.info.setText(f"  {KIND_NAMES.get(clip.kind, clip.kind)} · Inicio {fmt_tc(clip.start, project.fps)} · "
-                          f"Duración {clip.duration:.2f} s · Pista {project.tracks[clip.track].name}")
+        info = None
+        if clip.path:
+            try:
+                info = self.c.info(clip.path)                    # ya se leyó al importar: no vuelve a abrir el archivo
+            except (EditorError, OSError, ValueError):
+                info = None
+        self.info.setText(f"  {describe_media(clip.kind, clip.path, info)}\n"
+                          f"  Inicio {fmt_tc(clip.start, project.fps)} · Duración {clip.duration:.2f} s · "
+                          f"Pista {project.tracks[clip.track].name}")
 
         shown_fields = {f for sec in sections for f in sec.fields}
         by_key = {sec.key: sec for sec in sections}
         for key, widget in self.sections.items():
             widget.setVisible(key in by_key)
+        self._order_sections([sec.key for sec in sections])
         signature = (clip.id, clip.kind, motion.effective_uniform(clip), audio.id if audio else "")
         if signature != self._signature:
             self._signature = signature
@@ -302,6 +368,19 @@ class InspectorPanel(QWidget):
                 w.setText(clip.name or os.path.basename(clip.path))
             elif field == "text":
                 w.setPlainText(clip.text)
+            elif field == "font":
+                self._fill_fonts()
+                family = clip.font or fonts.DEFAULT_FAMILY
+                idx = w.findText(family)
+                if idx < 0:                                    # fuente que no está en este equipo: se muestra igual
+                    w.addItem(family)
+                    idx = w.count() - 1
+                w.setCurrentIndex(idx)
+            elif field == "style":
+                for chk, on in ((self.chk_bold, clip.bold), (self.chk_italic, clip.italic)):
+                    chk.blockSignals(True)
+                    chk.setChecked(bool(on))
+                    chk.blockSignals(False)
             elif field == "size":
                 w.setValue(int(clip.size))
             elif field == "color":
@@ -344,7 +423,24 @@ class InspectorPanel(QWidget):
             return w.currentData()
         if field == "box":
             return w.isChecked()
+        if field == "font":
+            text = w.currentText().strip()
+            return "" if text == fonts.DEFAULT_FAMILY else text
         return w.value()
+
+    def _fill_fonts(self) -> None:
+        """Lista de fuentes (una vez): cada nombre escrito con su propia letra."""
+        if self._fonts_loaded:
+            return
+        self._fonts_loaded = True
+        combo = self._widgets["font"]
+        combo.blockSignals(True)
+        try:
+            for family in fonts.family_names():
+                combo.addItem(family)
+                combo.setItemData(combo.count() - 1, QFont(family, 10), Qt.ItemDataRole.FontRole)
+        finally:
+            combo.blockSignals(False)
 
     def _pick_color(self) -> None:
         if self._clip_id is None:
@@ -356,10 +452,17 @@ class InspectorPanel(QWidget):
             self._changed("color")
 
     def _changed(self, field: str) -> None:
-        if self._loading or self._clip_id is None:
-            return
+        if self._loading or self._clip_id is None or self._drag_token is not None:
+            return                                         # arrastrando: ya se aplicó en vivo
         target = self._targets.get(field, self._clip_id)
-        self._pending[(target, field)] = self._value(field)
+        if field == "style":                               # dos casillas, dos propiedades del clip
+            self._pending[(target, "bold")] = self.chk_bold.isChecked()
+            self._pending[(target, "italic")] = self.chk_italic.isChecked()
+        else:
+            self._pending[(target, field)] = self._value(field)
+        if field in ("font", "style"):                     # una elección, no un tecleo: se aplica ya
+            self.flush()
+            return
         self._timer.start()
 
     def flush(self) -> None:
@@ -405,8 +508,43 @@ class InspectorPanel(QWidget):
     def _owner(self, rw: PropRow):
         return self.c.project.clip(rw.owner_id)
 
+    # ---- arrastrar un número: el video cambia mientras arrastras ----------------------------------------------------
+
+    def drag_begin(self, rw) -> None:
+        self.flush()
+        self._drag_token, self._drag_row = self.c.begin_drag(), rw
+
+    def drag_end(self) -> None:
+        token, self._drag_token, self._drag_row = self._drag_token, None, None
+        if token is not None:
+            self.c.end_drag(token, "Cambiar propiedad")
+        self.refresh()
+
+    def _field_live(self, field: str) -> None:
+        if self._loading or self._clip_id is None or self._drag_token is None:
+            return
+        target, value = self._targets.get(field, self._clip_id), self._value(field)
+        try:
+            self.c.apply_drag(self._drag_token, lambda p: p.set_props(target, **{field: value}))
+        except (KeyError, ValueError, EditorError):
+            logging.exception("No pude aplicar %s en vivo", field)
+
+    def row_scrub_live(self, rw: PropRow, prop: str, shown: float) -> None:
+        if self._loading or self._drag_token is None or rw is not self._drag_row:
+            return
+        proj = self.c.project
+        owner = proj.clip(rw.owner_id)
+        if owner is None:
+            return
+        value = cl.from_display(prop, shown, proj.width, proj.height)
+        try:
+            self.c.apply_drag(self._drag_token, cl.op_set_values(rw.owner_id, rw.row, {prop: value},
+                                                                 self.c.local_time(owner)))
+        except (KeyError, ValueError, EditorError):
+            logging.exception("No pude aplicar %s en vivo", prop)
+
     def row_value_changed(self, rw: PropRow, prop: str) -> None:
-        if self._loading:
+        if self._loading or self._drag_token is not None:
             return
         proj = self.c.project
         key = f"{rw.owner_id}:{rw.row.key}"

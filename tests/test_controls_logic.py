@@ -31,7 +31,7 @@ class Rows(unittest.TestCase):
         img = TClip(id="i", kind="image", track=0, start=0, path="i.png", src_out=5)
         self.assertEqual(names(cl.rows_for(img)), ["pos", "scale", "rotation", "anchor", "opacity"])
         txt = TClip(id="t", kind="text", track=1, start=0, src_out=3)
-        self.assertEqual(cl.rows_for(txt), [])
+        self.assertEqual([r.key for r, _c in cl.rows_for(txt)], ["pos", "scale", "opacity"])   # mover, escalar, opacidad
         v.uniform = False
         self.assertIn("scale_w", names(cl.rows_for(v, a)))
 
@@ -51,6 +51,12 @@ class Rows(unittest.TestCase):
         self.assertEqual(cl.to_display("pos_y", 0, 1920, 1080), 540)
         lo, hi = cl.display_range("opacity", 1920, 1080)
         self.assertEqual((lo, hi), (0.0, 100.0))
+        # el volumen se muestra en dB, como en una mesa de mezcla: 100 % = 0 dB, el doble = +6 dB, silencio = suelo
+        self.assertAlmostEqual(cl.to_display("volume", 1.0, 0, 0), 0.0)
+        self.assertAlmostEqual(cl.to_display("volume", 2.0, 0, 0), 6.02, places=2)
+        self.assertEqual(cl.to_display("volume", 0.0, 0, 0), cl.DB_FLOOR)
+        self.assertEqual(cl.from_display("volume", cl.DB_FLOOR, 0, 0), 0.0)
+        self.assertEqual(cl.display_suffix("volume"), " dB")
 
 
 class Operations(unittest.TestCase):

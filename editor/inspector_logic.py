@@ -1,11 +1,10 @@
-"""Lógica sin Qt de los paneles Código de tiempo, Metadatos, Notas, Eventos y Progreso.
-"""
+"""Lógica sin Qt de los paneles Código de tiempo, Metadatos, Notas, Eventos y Progreso."""
 from __future__ import annotations
 
 import logging
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Tuple
 
 from .timeline_logic import fmt_tc
